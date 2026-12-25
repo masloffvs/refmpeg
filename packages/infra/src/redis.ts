@@ -9,6 +9,8 @@ export const createRedis = () => new Redis(env.REDIS_URL, { maxRetriesPerRequest
 export const redis = createRedis();
 
 export const QUEUE = 'remppeg';
+/** Name of the workers that encode on a video card. */
+export const GPU_WORKER = 'gpu';
 export type QueuePayload = { jobId: string } | { assetId: string };
 export type QueueJobName = 'node.run' | 'asset.ingest';
 

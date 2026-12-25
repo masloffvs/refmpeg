@@ -1,11 +1,13 @@
 import {
-  CANCEL_CHANNEL, createRedis, db, jobs, QUEUE, settleJob, type QueueJobName, type QueuePayload,
+  CANCEL_CHANNEL, createRedis, db, GPU_WORKER, jobs, QUEUE, settleJob, type QueueJobName, type QueuePayload,
 } from '@remppeg/infra';
 import { DelayedError, Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
+import { detectGpu } from './gpu.ts';
 import { failAsset, ingestAsset } from './ingest.ts';
 import { BusyError, runNode, WORKER_NAME } from './run-node.ts';
 
+const encoders = await detectGpu();
 const controllers = new Map<string, AbortController>();
 
 const worker = new Worker<QueuePayload, void, QueueJobName>(
@@ -28,6 +30,8 @@ const worker = new Worker<QueuePayload, void, QueueJobName>(
   },
   {
     connection: createRedis(),
+    // Shown in the editor, which counts the workers by asking Redis for connected clients.
+    ...(encoders.length > 0 ? { name: GPU_WORKER } : {}),
     concurrency: Number(process.env.WORKER_CONCURRENCY ?? 1),
     // A dead replica stops renewing its lock, and another one picks the job up in ~15–25 s.
     lockDuration: 15_000,
@@ -65,4 +69,4 @@ async function shutdown() {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
-console.log(`Worker ${WORKER_NAME} is ready`);
+console.log(`Worker ${WORKER_NAME} is ready, encoding on ${encoders.join(', ') || 'the CPU'}`);

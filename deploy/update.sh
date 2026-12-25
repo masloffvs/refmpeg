@@ -12,6 +12,25 @@ passed_ci() {
   [[ $runs =~ \"total_count\":\ *[1-9] ]]
 }
 
+# Gives the workers a video card if this server has one. Compose reads the choice from .env, so
+# commands typed by hand agree with it. Whether the card can encode is up to the worker to test.
+choose_hardware() {
+  local files=compose.yaml
+  if grep -q '^GPU=off' .env; then
+    :
+  elif [[ -e /dev/dxg && -e /usr/lib/wsl/lib/libnvidia-encode.so.1 ]]; then
+    files+=:docker/gpu.dxg.yaml
+  elif [[ -e /dev/nvidiactl && $(docker info --format '{{json .Runtimes}}') == *'"nvidia"'* ]]; then
+    files+=:docker/gpu.nvidia.yaml
+  fi
+  if ! grep -qxF "COMPOSE_FILE=$files" .env; then
+    sed -i '/^COMPOSE_FILE=/d' .env
+    echo "COMPOSE_FILE=$files" >>.env
+    echo "Hardware: $files"
+    changed=yes
+  fi
+}
+
 start() {
   docker compose up -d --wait --wait-timeout 300 --remove-orphans \
     && curl -fsS -m 20 -o /dev/null "http://$(docker compose port gateway 80)/api/health"
@@ -22,14 +41,15 @@ main() {
   exec 9>.git/deploy.lock
   flock -n 9 || { echo "Another update is still running"; exit 0; }
 
+  local target live bad changed=
+  choose_hardware
   git fetch -q origin main
-  local target live bad
   target=$(git rev-parse origin/main)
   live=$(git rev-parse -q --verify refs/deploy/live || true)
   bad=$(git rev-parse -q --verify refs/deploy/bad || true)
 
   if [[ $target == "$live" || $target == "$bad" ]]; then
-    [[ ${1:-} == now && -n $live ]] || exit 0
+    [[ -n $live && (${1:-} == now || -n $changed) ]] || exit 0
     echo "No newer version, applying the settings of ${live:0:7}"
     start
     exit

@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { FFmpegCommand } from '@remppeg/node-sdk/ffmpeg';
 import { buildCommandLine, parseProbe, parseProgress } from '../src/ffmpeg-runner.ts';
+import { onGpu } from '../src/gpu.ts';
 import { isBrowserPlayable } from '../src/playable.ts';
 
 test('parseProgress reads both spellings as microseconds', () => {
@@ -53,4 +55,23 @@ test('only files that every browser plays go without a proxy', () => {
   expect(isBrowserPlayable('video', '.mp4', { ...info, videoCodec: 'hevc' })).toBe(false);
   expect(isBrowserPlayable('video', '.mp4', { ...info, pixelFormat: 'yuv422p10le' })).toBe(false);
   expect(isBrowserPlayable('video', '.mp4', { ...info, audioCodec: 'ac3' })).toBe(false);
+});
+
+describe('onGpu', () => {
+  const both = new Set(['h264_nvenc', 'hevc_nvenc']);
+  const build = (path: string, options = {}) => new FFmpegCommand(async () => {}).input('in.mp4').output(path, options).build().args;
+  test('swaps the encoder and translates the quality', () => {
+    const args = onGpu(build('out.mp4', { video: 'h265', crf: 25, preset: 'medium' }), both)!.join(' ');
+    expect(args).toContain('-c:v hevc_nvenc');
+    expect(args).toContain('-cq 28');
+    expect(args).toContain('-tag:v hvc1');
+    expect(args).not.toMatch(/libx265|-crf|medium|x265-params/);
+    expect(args.endsWith(' out.mp4')).toBe(true);
+  });
+  test('leaves alone what the card cannot do', () => {
+    expect(onGpu(build('out.webm'), both)).toBeNull();
+    expect(onGpu(build('out.mov'), both)).toBeNull();
+    expect(onGpu(build('out.mp4', { reencode: false }), both)).toBeNull();
+    expect(onGpu(build('out.mp4'), new Set())).toBeNull();
+  });
 });

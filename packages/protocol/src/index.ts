@@ -94,6 +94,8 @@ export interface RunResultDTO {
 
 export interface SystemDTO {
   workers: number;
+  /** How many of them encode on a video card. */
+  gpu: number;
   active: number;
   waiting: number;
 }

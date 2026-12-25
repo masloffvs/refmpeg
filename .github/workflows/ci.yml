@@ -25,6 +25,8 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: shellcheck deploy/*.sh docker/*.sh
+      - name: Compose files are valid, with and without a video card
+        run: for f in compose.dev.yaml docker/gpu.*.yaml; do docker compose -f compose.yaml -f "$f" config -q; done
       - name: Migrations match the schema
         run: |
           bun run db:generate

@@ -1,5 +1,5 @@
 import {
-  cancelRuns, db, findCached, jobs, mediaAssets, projects, publishAsset, queue, redis, storage,
+  cancelRuns, db, findCached, GPU_WORKER, jobs, mediaAssets, projects, publishAsset, queue, redis, storage,
   toAssetDTO, toJobDTO, type ProjectRow,
 } from '@remppeg/infra';
 import { emptyGraph, isMediaArtifact } from '@remppeg/node-sdk';
@@ -61,11 +61,12 @@ app.get('/health', async (c) => {
 
 app.get('/system', async (c) => {
   const [workers, counts] = await Promise.all([
-    queue.getWorkersCount(),
+    queue.getWorkers(),
     queue.getJobCounts('active', 'waiting', 'delayed'),
   ]);
   return c.json({
-    workers,
+    workers: workers.length,
+    gpu: workers.filter((worker) => worker.rawname?.endsWith(`:w:${GPU_WORKER}`)).length,
     active: counts.active ?? 0,
     waiting: (counts.waiting ?? 0) + (counts.delayed ?? 0),
   } satisfies SystemDTO);

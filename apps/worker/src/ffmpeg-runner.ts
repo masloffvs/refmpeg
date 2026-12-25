@@ -1,5 +1,6 @@
 import { NodeError, type MediaInfo } from '@remppeg/node-sdk';
 import type { FFmpegInvocation } from '@remppeg/node-sdk/ffmpeg';
+import { onGpu } from './gpu.ts';
 
 const THREADS = process.env.FFMPEG_THREADS ?? '0';
 
@@ -37,14 +38,26 @@ export const buildCommandLine = (args: string[]) => {
   ];
 };
 
-export async function runFFmpeg(
-  invocation: FFmpegInvocation,
-  options: {
-    signal: AbortSignal;
-    durationOf(path: string): number | null;
-    onProgress(percent: number): void;
-  },
-): Promise<void> {
+interface RunnerOptions {
+  signal: AbortSignal;
+  durationOf(path: string): number | null;
+  onProgress(percent: number): void;
+}
+
+export async function runFFmpeg(invocation: FFmpegInvocation, options: RunnerOptions): Promise<void> {
+  const accelerated = onGpu(invocation.args);
+  if (accelerated) {
+    const errors = await attempt({ ...invocation, args: accelerated }, options);
+    if (!errors) return;
+    // The card may be out of memory or refuse the frame size; the processor takes anything.
+    console.warn(`GPU encoding failed, using the CPU: ${errors.join(' | ')}`);
+  }
+  const errors = await attempt(invocation, options);
+  if (errors) throw new NodeError(`FFmpeg завершился с ошибкой\n${errors.join('\n')}`);
+}
+
+/** Runs one command; returns the end of its error output if it failed. */
+async function attempt(invocation: FFmpegInvocation, options: RunnerOptions): Promise<string[] | null> {
   options.signal.throwIfAborted();
   const process = Bun.spawn(buildCommandLine(invocation.args), {
     stdout: 'pipe',
@@ -72,10 +85,9 @@ export async function runFFmpeg(
   };
   const [code] = await Promise.all([process.exited, readProgress(), readErrors()]);
   options.signal.throwIfAborted();
-  if (code !== 0) {
-    throw new NodeError(`FFmpeg завершился с кодом ${code}\n${errors.slice(-6).join('\n')}`);
-  }
+  if (code !== 0) return [`код ${code}`, ...errors.slice(-6)];
   options.onProgress(to);
+  return null;
 }
 
 interface ProbeStream {

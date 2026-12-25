@@ -1,4 +1,4 @@
-import { isTerminal } from '@remppeg/protocol';
+import { isTerminal, type SystemDTO } from '@remppeg/protocol';
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api.ts';
 import { plural } from '../lib/format.ts';
@@ -71,14 +71,15 @@ export function TopBar({ projectId, name, onRename }: {
 /** Connection state and the number of FFmpeg replicas currently listening to the queue. */
 function Cluster() {
   const connection = useUi((state) => state.connection);
-  const [workers, setWorkers] = useState<number | null>(null);
+  const [system, setSystem] = useState<SystemDTO | null>(null);
   useEffect(() => {
-    const poll = () => api.system().then((system) => setWorkers(system.workers), () => setWorkers(null));
+    const poll = () => api.system().then(setSystem, () => setSystem(null));
     void poll();
     const timer = setInterval(poll, 10_000);
     return () => clearInterval(timer);
   }, []);
   const offline = connection === 'offline';
+  const workers = system?.workers ?? null;
   const healthy = !offline && workers !== null && workers > 0;
   return (
     <span className="flex items-center gap-2 px-3 text-small whitespace-nowrap text-on-surface-variant max-md:hidden">
@@ -94,6 +95,9 @@ function Cluster() {
           : workers === 0
             ? 'Нет воркеров'
             : plural(workers, 'воркер', 'воркера', 'воркеров')}
+      {healthy && system!.gpu > 0 && (
+        <span className="rounded-md bg-port-audio/16 px-1.5 text-port-audio" title="Кодирует видеокарта">GPU</span>
+      )}
     </span>
   );
 }
