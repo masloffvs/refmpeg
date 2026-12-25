@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Types and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2 # the version comes from packageManager in package.json
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - name: Migrations match the schema
+        run: |
+          bun run db:generate
+          test -z "$(git status --porcelain)" || { git status --short; echo "::error::Run 'bun run db:generate' and commit the migration"; exit 1; }
+
+  stack:
+    name: Build, render and click through
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      FFMPEG_THREADS: 2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Build the images
+        run: docker compose build
+      - name: Start the stack
+        run: docker compose up -d --wait --wait-timeout 180
+      - name: Render every node, check cache, cancel, uploads and the gateway
+        run: bun run e2e
+      - name: Click through the editor in Chrome
+        run: bun run e2e:ui
+      - name: Logs
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail 200
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: editor-screenshot
+          path: ui.png
+          if-no-files-found: ignore
