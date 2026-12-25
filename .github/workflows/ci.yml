@@ -24,6 +24,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test
+      - run: shellcheck deploy/*.sh docker/*.sh
       - name: Migrations match the schema
         run: |
           bun run db:generate
@@ -35,6 +36,7 @@ jobs:
     timeout-minutes: 25
     env:
       FFMPEG_THREADS: 2
+      PUBLIC_BIND: 0.0.0.0
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -45,8 +47,9 @@ jobs:
         run: docker compose up -d --wait --wait-timeout 180
       - name: Render every node, check cache, cancel, uploads and the gateway
         run: bun run e2e
+      # By IP, because browsers switch some APIs off on plain http outside of localhost.
       - name: Click through the editor in Chrome
-        run: bun run e2e:ui
+        run: WEB_URL="http://$(hostname -I | cut -d' ' -f1):8090" bun run e2e:ui
       - name: Logs
         if: failure()
         run: |

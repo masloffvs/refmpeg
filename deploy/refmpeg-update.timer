@@ -1,0 +1,8 @@
+[Unit]
+Description=Look for a new version of refmpeg
+
+[Timer]
+OnCalendar=*:0/2
+
+[Install]
+WantedBy=timers.target

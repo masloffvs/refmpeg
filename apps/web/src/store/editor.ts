@@ -179,7 +179,8 @@ export function changeEdges(changes: EdgeChangeset<FlowEdge>): void {
   invalidate(targets);
 }
 
-const newId = () => crypto.randomUUID().slice(0, 8);
+/** Not randomUUID(): browsers hide it on plain http, unless the address is localhost. */
+const newId = () => crypto.getRandomValues(new Uint32Array(1))[0]!.toString(16).padStart(8, '0');
 
 function insertNode(type: string, position: XYPosition, params: Record<string, unknown>): string {
   const definition = registry.get(type)!;

@@ -1,0 +1,7 @@
+[Unit]
+Description=Update refmpeg to the newest version that passed CI
+
+[Service]
+Type=oneshot
+ExecStart=%h/refmpeg/deploy/update.sh
+TimeoutStartSec=45min

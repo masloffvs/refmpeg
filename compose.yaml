@@ -19,9 +19,8 @@ x-backend-deps: &backend-deps
 services:
   # ── The only service with a published port ─────────────────────────────────
   gateway:
-    image: openresty/openresty:1.31.9.1-2-alpine
+    build: { context: docker, dockerfile: gateway.Dockerfile }
     ports: ["${PUBLIC_BIND:-127.0.0.1}:${PUBLIC_PORT:-8090}:80"]
-    volumes: [./docker/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro]
     depends_on:
       web: { condition: service_healthy }
       api: { condition: service_healthy }
