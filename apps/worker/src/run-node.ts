@@ -1,0 +1,158 @@
+import { mkdir, rm } from 'node:fs/promises';
+import { hostname } from 'node:os';
+import { extname, join } from 'node:path';
+import { isMediaArtifact, NodeError, type Artifact, type MediaArtifact } from '@remppeg/node-sdk';
+import { FFmpegCommand } from '@remppeg/node-sdk/ffmpeg';
+import { registry } from '@remppeg/nodes';
+import {
+  advanceRun, createInvocation, db, execute, executeInline, findCached, jobs, mediaAssets,
+  publishJob, saveCached, settleJob, storage, type JobRow,
+} from '@remppeg/infra';
+import { and, eq, inArray } from 'drizzle-orm';
+import { describeFile } from './artifacts.ts';
+import { probe, runFFmpeg } from './ffmpeg-runner.ts';
+import { acquireLock } from './lock.ts';
+
+export const WORKER_NAME = hostname();
+const PUBLISH_EVERY = 150;
+const PERSIST_EVERY = 2_000;
+
+/** Thrown when another replica is rendering the same hash right now. */
+export class BusyError extends Error {}
+
+async function loadInvocation(job: JobRow) {
+  const definition = registry.get(job.nodeType);
+  if (!definition) throw new NodeError(`Неизвестный тип ноды «${job.nodeType}»`);
+
+  const upstreamIds = Object.values(job.bindingsJson).flatMap((b) => ('jobId' in b ? [b.jobId] : []));
+  const upstream = upstreamIds.length
+    ? await db.select().from(jobs).where(inArray(jobs.id, upstreamIds))
+    : [];
+  const bound: Record<string, Artifact> = {};
+  for (const [handle, binding] of Object.entries(job.bindingsJson)) {
+    const artifact =
+      'artifact' in binding
+        ? binding.artifact
+        : upstream.find((row) => row.id === binding.jobId)?.outputsJson?.[binding.output];
+    if (!artifact) throw new NodeError('Результат предыдущей ноды недоступен');
+    bound[handle] = artifact;
+  }
+
+  const assets = new Map<string, MediaArtifact>();
+  if (Object.values(definition.params).some((param) => param.control.type === 'asset')) {
+    const rows = await db.select().from(mediaAssets).where(eq(mediaAssets.projectId, job.projectId));
+    for (const row of rows) if (row.metadataJson) assets.set(row.id, row.metadataJson);
+  }
+  return createInvocation(definition, job.paramsJson, bound, (id) => assets.get(id));
+}
+
+/** Runs one job. Throws only when BullMQ should retry; user-facing failures are settled here. */
+export async function runNode(jobId: string, signal: AbortSignal): Promise<void> {
+  const [job] = await db
+    .update(jobs)
+    .set({ status: 'processing', startedAt: new Date(), worker: WORKER_NAME, progress: 0 })
+    .where(and(eq(jobs.id, jobId), inArray(jobs.status, ['waiting', 'queued', 'processing'])))
+    .returning();
+  if (!job) {
+    // Cancelled, or finished by an attempt that died before moving the run on.
+    const [known] = await db.select().from(jobs).where(eq(jobs.id, jobId));
+    if (known) await advanceRun(known.runId);
+    return;
+  }
+
+  const dir = `/tmp/job-${job.id}`;
+  let lock: Awaited<ReturnType<typeof acquireLock>> = null;
+  try {
+    const invocation = await loadInvocation(job);
+    const { definition, inputHash } = invocation;
+    const finish = (status: 'completed' | 'cached', outputs: Awaited<ReturnType<typeof execute>>) =>
+      settleJob(job, { status, inputHash, outputs });
+
+    if (definition.runtime === 'inline') {
+      return await finish('completed', await executeInline(invocation));
+    }
+    const hit = job.force ? null : await findCached(inputHash);
+    if (hit) return await finish('cached', hit);
+
+    lock = await acquireLock(inputHash, job.id);
+    if (!lock) throw new BusyError();
+
+    await db.update(jobs).set({ inputHash }).where(eq(jobs.id, job.id));
+    const report = progressReporter({ ...job, inputHash });
+    report(0);
+
+    await mkdir(dir, { recursive: true });
+    const media = [...Object.values(invocation.inputs), ...Object.values(invocation.assets)].filter(isMediaArtifact);
+    const paths = new Map<string, string>();
+    media.forEach((artifact, i) => {
+      if (!paths.has(artifact.s3Key)) {
+        paths.set(artifact.s3Key, join(dir, `input-${i}${extname(artifact.s3Key)}`));
+      }
+    });
+    await Promise.all([...paths].map(([key, path]) => storage.download(key, path)));
+    signal.throwIfAborted();
+
+    const durations = new Map(media.map((a) => [paths.get(a.s3Key)!, a.info.duration]));
+    let files = 0;
+    const tempFile = (extension: string) => join(dir, `temp-${files++}${extension}`);
+    const outputs = await execute(invocation, {
+      pathOf: (artifact) => paths.get(artifact.s3Key)!,
+      store: (path, kind) => describeFile({ path, kind, dir, signal }),
+      ctx: {
+        signal,
+        tempFile,
+        reportProgress: report,
+        ffprobe: (path) => probe(path, { signal }),
+        writeText: async (extension, content) => {
+          const path = tempFile(extension);
+          await Bun.write(path, content);
+          return path;
+        },
+        ffmpeg: () =>
+          new FFmpegCommand((command) =>
+            runFFmpeg(command, {
+              signal,
+              durationOf: (path) => durations.get(path) ?? null,
+              onProgress: report,
+            }),
+          ),
+      },
+    });
+    signal.throwIfAborted();
+    await saveCached(inputHash, definition.id, outputs);
+    await finish('completed', outputs);
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error instanceof BusyError) {
+      await db
+        .update(jobs)
+        .set({ status: 'queued', startedAt: null, worker: null })
+        .where(and(eq(jobs.id, job.id), eq(jobs.status, 'processing')));
+    }
+    if (!(error instanceof NodeError)) throw error;
+    await settleJob(job, { status: 'error', error: error.message });
+  } finally {
+    await lock?.release();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Live updates go through Redis; Postgres only gets enough to survive a page reload. */
+function progressReporter(job: JobRow) {
+  let published = -Infinity;
+  let persisted = Date.now();
+  return (percent: number) => {
+    const progress = Math.min(100, Math.max(0, percent));
+    const now = Date.now();
+    if (now - published < PUBLISH_EVERY && progress < 100) return;
+    published = now;
+    void publishJob({ ...job, progress }).catch(() => {});
+    if (now - persisted < PERSIST_EVERY) return;
+    persisted = now;
+    void db
+      .update(jobs)
+      .set({ progress })
+      .where(and(eq(jobs.id, job.id), eq(jobs.status, 'processing')))
+      .catch(() => {});
+  };
+}

@@ -1,0 +1,105 @@
+/**
+ * Walks through the editor in a real browser: new project → upload → link → render → reload →
+ * delete. Uses the installed Chrome (or BROWSER=msedge) and leaves a screenshot in ui.png.
+ */
+import { chromium, type Locator, type Page } from 'playwright-core';
+import { fixture, mark } from './fixture.ts';
+
+const WEB = process.env.WEB_URL ?? 'http://localhost:8090';
+const NAME = `ui ${crypto.randomUUID().slice(0, 8)}`;
+
+const problems: string[] = [];
+let project = '';
+const browser = await chromium.launch({ channel: process.env.BROWSER ?? 'chrome' });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+page.setDefaultTimeout(30_000);
+page.on('pageerror', (error) => problems.push(`exception: ${error.message}`));
+page.on('console', (message) => message.type() === 'error' && problems.push(`console: ${message.text()}`));
+page.on('response', (response) => {
+  if (response.status() >= 400) problems.push(`${response.status()} ${new URL(response.url()).pathname}`);
+});
+
+const step = async (name: string, action: () => Promise<unknown>) => {
+  const started = Date.now();
+  await action();
+  console.log(`  ok   ${name} (${((Date.now() - started) / 1000).toFixed(1)}s)`);
+};
+const node = (title: string) =>
+  page.locator('.react-flow__node').filter({ has: page.getByRole('heading', { name: title, exact: true }) });
+const saved = () => page.getByText('Сохранено', { exact: true }).waitFor();
+const center = async (target: Locator) => {
+  const box = (await target.boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+};
+/** Pulls a link out of a port, drops it on empty canvas and picks a node from the menu. */
+async function extend(page: Page, from: string, search: string): Promise<void> {
+  const start = await center(node(from).locator('.react-flow__handle.source').first());
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 60, start.y, { steps: 5 });
+  await page.mouse.move(start.x + 120, start.y - 120, { steps: 5 });
+  await page.mouse.up();
+  await page.getByLabel('Найти ноду').fill(search);
+  await page.keyboard.press('Enter');
+}
+
+try {
+  const clip = await fixture('ui.mp4', `-f lavfi -i "testsrc2=s=640x360:r=30:d=3,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`);
+
+  await step('a project is created and renamed', async () => {
+    await page.goto(WEB);
+    await page.getByRole('button', { name: 'Новый проект', exact: true }).click();
+    await page.waitForURL('**/p/*');
+    project = page.url().split('/').at(-1)!;
+    await page.getByLabel('Название проекта').fill(NAME);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((name) => document.title.startsWith(name), NAME);
+  });
+  await step('an uploaded clip becomes a node with a thumbnail', async () => {
+    await page.locator('input[type=file]').first().setInputFiles({
+      name: clip.name, mimeType: 'video/mp4', buffer: Buffer.from(await clip.arrayBuffer()),
+    });
+    await node('Video').locator('img').waitFor();
+  });
+  await step('a link dropped on the canvas adds a connected node', async () => {
+    await extend(page, 'Video', 'Color Grade');
+    await node('Color Grade').waitFor();
+    await page.locator('.react-flow__edge').waitFor({ state: 'attached' });
+    await saved();
+  });
+  await step('the render finishes and shows its result', async () => {
+    await page.getByRole('button', { name: 'Рендер', exact: true }).click();
+    await node('Color Grade').getByText('Готово').waitFor({ timeout: 120_000 });
+    await node('Color Grade').locator('img').waitFor();
+  });
+  await step('hovering a node loads its video', async () => {
+    await page.getByRole('button', { name: 'Закрыть инспектор' }).click();
+    await node('Color Grade').locator('img').hover();
+    await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('.react-flow__node video')?.readyState === 4);
+  });
+  await step('everything is still there after a reload', async () => {
+    await page.reload();
+    await node('Color Grade').getByText('Готово').waitFor();
+    await page.locator('.react-flow__edge').waitFor({ state: 'attached' });
+    await page.waitForFunction(() => [...document.images].every((image) => image.complete && image.naturalWidth > 0));
+  });
+  await page.screenshot({ path: 'ui.png' });
+  await step('the project is deleted from the list', async () => {
+    await page.getByRole('button', { name: 'К проектам' }).click();
+    const card = page.getByRole('listitem').filter({ hasText: NAME });
+    await card.hover();
+    await card.getByRole('button', { name: `Удалить проект «${NAME}»` }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click();
+    await card.waitFor({ state: 'detached' });
+  });
+} catch (error) {
+  problems.push(error instanceof Error ? error.message : String(error));
+  await page.screenshot({ path: 'ui.png' });
+  if (project) await fetch(`${WEB}/api/projects/${project}`, { method: 'DELETE' });
+} finally {
+  await browser.close();
+}
+
+for (const problem of problems) console.log(` FAIL  ${problem}`);
+console.log(problems.length === 0 ? '\nThe editor works' : `\n${problems.length} problems, see ui.png`);
+process.exit(problems.length === 0 ? 0 : 1);

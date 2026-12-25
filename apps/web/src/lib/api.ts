@@ -1,0 +1,83 @@
+import type { Graph } from '@remppeg/node-sdk';
+import type {
+  AssetDTO, JobDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, RunResultDTO, SystemDTO, Viewport,
+} from '@remppeg/protocol';
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(`/api${path}`, {
+    method,
+    ...(body === undefined
+      ? {}
+      : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  }).catch(() => {
+    throw new ApiError('Нет связи с сервером', 0);
+  });
+  if (response.status === 204) return undefined as T;
+  const data = (await response.json().catch(() => null)) as T & { error?: string };
+  if (!response.ok) throw new ApiError(data?.error ?? `Ошибка ${response.status}`, response.status);
+  return data;
+}
+
+export const api = {
+  projects: () => request<ProjectSummaryDTO[]>('GET', '/projects'),
+  createProject: (name: string) => request<ProjectDTO>('POST', '/projects', { name }),
+  project: (id: string) => request<ProjectDTO>('GET', `/projects/${id}`),
+  renameProject: (id: string, name: string) => request<ProjectDTO>('PATCH', `/projects/${id}`, { name }),
+  deleteProject: (id: string) => request<void>('DELETE', `/projects/${id}`),
+
+  saveGraph: (id: string, graph: Graph, viewport: Viewport | null) =>
+    request<NodeStates>('PUT', `/projects/${id}/graph`, { graph, viewport }),
+  state: (id: string) => request<NodeStates>('GET', `/projects/${id}/state`),
+  run: (id: string, targets: string[], force: boolean) =>
+    request<RunResultDTO>('POST', `/projects/${id}/runs`, { targets, force }),
+  cancel: (id: string) => request<{ canceled: number }>('DELETE', `/projects/${id}/runs`),
+  jobs: (id: string) => request<JobDTO[]>('GET', `/projects/${id}/jobs`),
+
+  assets: (id: string) => request<AssetDTO[]>('GET', `/projects/${id}/assets`),
+  createAsset: (id: string, name: string, size: number) =>
+    request<{ asset: AssetDTO; uploadUrl: string }>('POST', `/projects/${id}/assets`, { name, size }),
+  completeAsset: (id: string) => request<AssetDTO>('POST', `/assets/${id}/complete`),
+  deleteAsset: (id: string) => request<void>('DELETE', `/assets/${id}`),
+
+  system: () => request<SystemDTO>('GET', '/system'),
+  downloadUrl: (inputHash: string, output: string, name: string) =>
+    `/api/cache/${inputHash}/${output}/download?name=${encodeURIComponent(name)}`,
+};
+
+/** Uploads share the browser's six connections per origin with the API, so they get half of them. */
+let free = 3;
+const waiting: (() => void)[] = [];
+
+export async function uploadFile(url: string, file: File, onProgress: (percent: number) => void) {
+  if (free > 0) free--;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+  try {
+    await put(url, file, onProgress);
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else free++;
+  }
+}
+
+/** fetch() cannot report upload progress, XMLHttpRequest can. */
+function put(url: string, file: File, onProgress: (percent: number) => void) {
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url);
+    xhr.upload.onprogress = (event) => onProgress((event.loaded / event.total) * 100);
+    xhr.onload = () =>
+      xhr.status < 300 ? resolve() : reject(new Error(`Хранилище ответило ${xhr.status}`));
+    xhr.onerror = () => reject(new Error('Загрузка прервалась'));
+    xhr.send(file);
+  });
+}

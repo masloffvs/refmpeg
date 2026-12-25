@@ -1,0 +1,235 @@
+import { z } from 'zod';
+import type { AnyNodeDefinition } from './define-node.ts';
+import type { PortKind } from './media.ts';
+import type { NodeRegistry } from './registry.ts';
+
+export const graphNodeSchema = z.object({
+  id: z.string().min(1).max(64),
+  type: z.string().min(1).max(64),
+  position: z.object({ x: z.number(), y: z.number() }),
+  params: z.record(z.string(), z.unknown()),
+});
+export const graphEdgeSchema = z.object({
+  id: z.string().min(1).max(256),
+  source: z.string(),
+  sourceHandle: z.string(),
+  target: z.string(),
+  targetHandle: z.string(),
+});
+export const graphSchema = z.object({
+  version: z.literal(1),
+  nodes: z.array(graphNodeSchema).max(500),
+  edges: z.array(graphEdgeSchema).max(2000),
+});
+export type GraphNode = z.infer<typeof graphNodeSchema>;
+export type GraphEdge = z.infer<typeof graphEdgeSchema>;
+export type Graph = z.infer<typeof graphSchema>;
+
+export const emptyGraph = (): Graph => ({ version: 1, nodes: [], edges: [] });
+
+/* ── Handles ─────────────────────────────────────────────────────────────── */
+
+export const inputHandle = (name: string) => `in:${name}`;
+export const paramHandle = (name: string) => `param:${name}`;
+export const outputHandle = (name: string) => `out:${name}`;
+
+export interface TargetPort {
+  handle: string;
+  name: string;
+  source: 'input' | 'param';
+  label: string;
+  kind: PortKind;
+  accepts: readonly PortKind[];
+  optional: boolean;
+}
+export interface SourcePort {
+  handle: string;
+  name: string;
+  label: string;
+  kind: PortKind;
+}
+
+/** Everything an edge can end at: declared inputs plus connectable params. */
+export function targetPorts(definition: AnyNodeDefinition): TargetPort[] {
+  const ports: TargetPort[] = Object.entries(definition.inputs).map(([name, port]) => ({
+    handle: inputHandle(name),
+    name,
+    source: 'input',
+    label: port.label,
+    kind: port.kind,
+    accepts: port.accepts,
+    optional: port.optional,
+  }));
+  for (const [name, param] of Object.entries(definition.params)) {
+    if (!param.connectable) continue;
+    ports.push({
+      handle: paramHandle(name),
+      name,
+      source: 'param',
+      label: param.label,
+      kind: param.connectable,
+      accepts: [param.connectable],
+      optional: true,
+    });
+  }
+  return ports;
+}
+
+export const sourcePorts = (definition: AnyNodeDefinition): SourcePort[] =>
+  Object.entries(definition.outputs).map(([name, port]) => ({
+    handle: outputHandle(name),
+    name,
+    label: port.label,
+    kind: port.kind,
+  }));
+
+/* ── Traversal ───────────────────────────────────────────────────────────── */
+
+function reach(start: Iterable<string>, next: Map<string, string[]>): Set<string> {
+  const seen = new Set<string>();
+  const stack = [...start];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    stack.push(...(next.get(id) ?? []));
+  }
+  return seen;
+}
+
+function adjacency(edges: readonly GraphEdge[], from: 'source' | 'target') {
+  const to = from === 'source' ? 'target' : 'source';
+  const map = new Map<string, string[]>();
+  for (const edge of edges) {
+    const list = map.get(edge[from]);
+    if (list) list.push(edge[to]);
+    else map.set(edge[from], [edge[to]]);
+  }
+  return map;
+}
+
+/** The nodes themselves plus everything they depend on. */
+export const withAncestors = (graph: Pick<Graph, 'edges'>, ids: Iterable<string>) =>
+  reach(ids, adjacency(graph.edges, 'target'));
+
+/** The nodes themselves plus everything that depends on them. */
+export const withDescendants = (graph: Pick<Graph, 'edges'>, ids: Iterable<string>) =>
+  reach(ids, adjacency(graph.edges, 'source'));
+
+/** Dependencies first. Throws on a cycle. */
+export function topologicalOrder(graph: Pick<Graph, 'nodes' | 'edges'>): GraphNode[] {
+  const pending = new Map(graph.nodes.map((node) => [node.id, 0]));
+  for (const edge of graph.edges) {
+    if (pending.has(edge.source) && pending.has(edge.target)) {
+      pending.set(edge.target, pending.get(edge.target)! + 1);
+    }
+  }
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  const outgoing = adjacency(graph.edges, 'source');
+  const ready = graph.nodes.filter((node) => pending.get(node.id) === 0).map((node) => node.id);
+  const order: GraphNode[] = [];
+  for (let i = 0; i < ready.length; i++) {
+    const id = ready[i]!;
+    order.push(byId.get(id)!);
+    for (const target of outgoing.get(id) ?? []) {
+      const left = pending.get(target);
+      if (left === undefined) continue;
+      pending.set(target, left - 1);
+      if (left === 1) ready.push(target);
+    }
+  }
+  if (order.length !== graph.nodes.length) throw new Error('В графе есть цикл');
+  return order;
+}
+
+/* ── Validation, shared by the canvas and the API ────────────────────────── */
+
+export interface ConnectionLike {
+  source: string | null;
+  sourceHandle?: string | null | undefined;
+  target: string | null;
+  targetHandle?: string | null | undefined;
+}
+
+export type ConnectionCheck =
+  | { ok: true; kind: PortKind }
+  | { ok: false; reason: string; mismatch?: { from: PortKind; to: readonly PortKind[] } };
+
+export function checkConnection(
+  registry: NodeRegistry,
+  graph: Pick<Graph, 'edges'> & { nodes: readonly Pick<GraphNode, 'id' | 'type'>[] },
+  connection: ConnectionLike,
+): ConnectionCheck {
+  const { source, target } = connection;
+  if (!source || !target) return { ok: false, reason: 'Соединение не завершено' };
+  if (source === target) return { ok: false, reason: 'Нельзя соединить ноду саму с собой' };
+
+  const typeOf = (id: string) => graph.nodes.find((node) => node.id === id)?.type;
+  const from = registry.get(typeOf(source) ?? '');
+  const to = registry.get(typeOf(target) ?? '');
+  if (!from || !to) return { ok: false, reason: 'Неизвестная нода' };
+
+  const output = sourcePorts(from).find((port) => port.handle === connection.sourceHandle);
+  const input = targetPorts(to).find((port) => port.handle === connection.targetHandle);
+  if (!output || !input) return { ok: false, reason: 'Неизвестный порт' };
+
+  if (!input.accepts.includes(output.kind)) {
+    return {
+      ok: false,
+      reason: `Порт «${input.label}» принимает ${input.accepts.join(' / ')}, а не ${output.kind}`,
+      mismatch: { from: output.kind, to: input.accepts },
+    };
+  }
+  if (withDescendants(graph, [target]).has(source)) {
+    return { ok: false, reason: 'Соединение создаёт цикл' };
+  }
+  return { ok: true, kind: output.kind };
+}
+
+export interface GraphIssue {
+  nodeId: string;
+  message: string;
+}
+
+/** Structural problems of one node: missing inputs, bad params, broken edges. */
+export function nodeIssues(registry: NodeRegistry, graph: Graph, node: GraphNode): GraphIssue[] {
+  const definition = registry.get(node.type);
+  if (!definition) return [{ nodeId: node.id, message: `Неизвестный тип ноды «${node.type}»` }];
+
+  const messages: string[] = [];
+  const incoming = graph.edges.filter((edge) => edge.target === node.id);
+  const connected = new Set(incoming.map((edge) => edge.targetHandle));
+
+  for (const port of targetPorts(definition)) {
+    if (!port.optional && !connected.has(port.handle)) {
+      messages.push(`Не подключён вход «${port.label}»`);
+    }
+  }
+  for (const edge of incoming) {
+    const others = { nodes: graph.nodes, edges: graph.edges.filter((e) => e !== edge) };
+    const check = checkConnection(registry, others, edge);
+    if (!check.ok) messages.push(check.reason);
+  }
+  if (connected.size !== incoming.length) messages.push('К одному входу подключено несколько связей');
+
+  let valid = true;
+  for (const [name, param] of Object.entries(definition.params)) {
+    if (connected.has(paramHandle(name))) continue;
+    const value = node.params[name] ?? param.default;
+    if (param.control.type === 'asset' && value === null) {
+      messages.push(`Выберите файл: «${param.label}»`);
+      valid = false;
+      continue;
+    }
+    const parsed = param.schema.safeParse(value);
+    if (!parsed.success) {
+      messages.push(`${param.label}: ${parsed.error.issues[0]?.message ?? 'неверное значение'}`);
+      valid = false;
+    }
+  }
+  if (valid && ![...connected].some((handle) => handle.startsWith('param:'))) {
+    const message = definition.validate({ ...definition.defaults, ...node.params });
+    if (message) messages.push(message);
+  }
+  return messages.map((message) => ({ nodeId: node.id, message }));
+}

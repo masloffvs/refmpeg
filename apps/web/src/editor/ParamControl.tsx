@@ -1,0 +1,299 @@
+import type { MediaKind, ParamDef } from '@remppeg/node-sdk';
+import { useId, useRef, useState, type CSSProperties } from 'react';
+import { formatNumber, formatTimecode, parseTimecode } from '../lib/format.ts';
+import { useEditor } from '../store/editor.ts';
+import { upload } from '../store/session.ts';
+import { cx, Icon, Switch } from '../ui/controls.tsx';
+
+const FIELD =
+  'rounded-xl bg-surface-container-highest px-3 text-on-surface outline-none ring-outline-variant ' +
+  'focus:ring-2 focus:ring-primary aria-invalid:ring-2 aria-invalid:ring-error disabled:opacity-50';
+
+interface ControlProps {
+  param: ParamDef;
+  value: unknown;
+  /** Driven by an edge: shown, but not editable. */
+  linked: boolean;
+  onChange(value: unknown): void;
+}
+
+/** Renders whatever `defineNode` declared; there is no per-node UI code anywhere. */
+export function ParamControl({ param, value, linked, onChange }: ControlProps) {
+  const id = useId();
+  const { control } = param;
+  const checked = linked ? null : param.schema.safeParse(value);
+  const error = checked && !checked.success ? checked.error.issues[0]?.message : undefined;
+  const inline = control.type === 'boolean';
+  const compact = inline || control.type === 'number' || control.type === 'timecode' || control.type === 'color';
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className={cx('flex gap-3', compact ? 'min-h-9 items-center justify-between' : 'flex-col gap-1.5')}>
+        <label htmlFor={id} className="text-label text-on-surface-variant">{param.label}</label>
+        {linked ? (
+          <span className="flex items-center gap-1.5 text-small text-on-surface-variant">
+            <Icon name="material-symbols:link-rounded" size={16} />
+            Управляется связью
+          </span>
+        ) : (
+          <Control id={id} param={param} value={value} invalid={!!error} onChange={onChange} />
+        )}
+      </div>
+      {!linked && control.type === 'number' && control.slider && (
+        <input
+          type="range"
+          aria-label={param.label}
+          className="slider nodrag"
+          min={control.min}
+          max={control.max}
+          step={control.step}
+          value={Number(value)}
+          style={{
+            '--fill': `${((Number(value) - control.min!) / (control.max! - control.min!)) * 100}%`,
+          } as CSSProperties}
+          onChange={(event) => onChange(event.target.valueAsNumber)}
+          onDoubleClick={() => onChange(param.default)}
+        />
+      )}
+      {error && control.type !== 'asset' && <p className="text-small text-error">{error}</p>}
+      {param.description && <p className="text-small text-outline">{param.description}</p>}
+    </div>
+  );
+}
+
+function Control({ id, param, value, invalid, onChange }: {
+  id: string;
+  param: ParamDef;
+  value: unknown;
+  invalid: boolean;
+  onChange(value: unknown): void;
+}) {
+  const { control } = param;
+  switch (control.type) {
+    case 'number':
+      return (
+        <span className="flex items-center gap-2">
+          <DraftInput<number>
+            id={id}
+            value={Number(value)}
+            invalid={invalid}
+            format={formatNumber}
+            parse={(text) => {
+              const parsed = Number(text.replace(',', '.'));
+              return text.trim() === '' || Number.isNaN(parsed) ? null : parsed;
+            }}
+            step={control.step}
+            onChange={onChange}
+            className="w-24"
+          />
+          {control.unit && <span className="min-w-5 text-small text-outline">{control.unit}</span>}
+        </span>
+      );
+    case 'timecode':
+      return (
+        <DraftInput<number>
+          id={id}
+          value={Number(value)}
+          invalid={invalid}
+          format={(seconds) => formatTimecode(seconds)}
+          parse={parseTimecode}
+          step={0.1}
+          onChange={onChange}
+          className="w-32"
+        />
+      );
+    case 'boolean':
+      return <Switch label={param.label} checked={Boolean(value)} onChange={onChange} />;
+    case 'select':
+      return control.options.length <= 3 ? (
+        <div id={id} role="radiogroup" aria-label={param.label} className="nodrag flex gap-0.5">
+          {control.options.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={option.value === value}
+              onClick={() => onChange(option.value)}
+              className={cx(
+                'state-layer h-9 grow rounded-lg px-3 text-label first:rounded-l-2xl last:rounded-r-2xl',
+                option.value === value
+                  ? 'bg-secondary-container text-on-secondary-container'
+                  : 'bg-surface-container-highest text-on-surface-variant',
+              )}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <span className="relative">
+          <select
+            id={id}
+            value={String(value)}
+            onChange={(event) => onChange(event.target.value)}
+            className={cx(FIELD, 'nodrag h-10 w-full appearance-none pr-9')}
+          >
+            {control.options.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+          <Icon
+            name="material-symbols:keyboard-arrow-down-rounded"
+            className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-on-surface-variant"
+          />
+        </span>
+      );
+    case 'text':
+      return control.multiline ? (
+        <textarea
+          id={id}
+          rows={3}
+          value={String(value)}
+          placeholder={control.placeholder}
+          aria-invalid={invalid}
+          onChange={(event) => onChange(event.target.value)}
+          className={cx(FIELD, 'nodrag nowheel w-full resize-none py-2')}
+        />
+      ) : (
+        <input
+          id={id}
+          type="text"
+          value={String(value)}
+          placeholder={control.placeholder}
+          aria-invalid={invalid}
+          onChange={(event) => onChange(event.target.value)}
+          className={cx(FIELD, 'nodrag h-10 w-full')}
+        />
+      );
+    case 'color':
+      return (
+        <span className="flex items-center gap-2">
+          <DraftInput<string>
+            id={id}
+            value={String(value)}
+            invalid={invalid}
+            format={(color) => color.toUpperCase()}
+            parse={(text) => {
+              const hex = `#${text.trim().replace(/^#/, '')}`;
+              return /^#[0-9a-f]{6}$/i.test(hex) ? hex.toUpperCase() : null;
+            }}
+            onChange={onChange}
+            className="w-24"
+          />
+          <input
+            type="color"
+            aria-label={`${param.label}: палитра`}
+            value={String(value)}
+            onChange={(event) => onChange(event.target.value.toUpperCase())}
+            className="nodrag size-9 cursor-pointer appearance-none overflow-hidden rounded-full border-2 border-outline-variant bg-transparent p-0 [&::-moz-color-swatch]:border-0 [&::-webkit-color-swatch]:border-0 [&::-webkit-color-swatch-wrapper]:p-0"
+          />
+        </span>
+      );
+    case 'asset':
+      return <AssetSelect id={id} accept={control.accept} value={value as string | null} onChange={onChange} />;
+  }
+}
+
+/** Keeps half-typed text local and commits it once it parses. */
+function DraftInput<T extends number | string>({ id, value, invalid, format, parse, step, onChange, className }: {
+  id: string;
+  value: T;
+  invalid: boolean;
+  format(value: T): string;
+  parse(text: string): T | null;
+  /** Enables the arrow keys; Shift multiplies by ten. */
+  step?: number;
+  onChange(value: T): void;
+  className?: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const parsed = parse(draft);
+    if (parsed !== null && parsed !== value) onChange(parsed);
+    setDraft(null);
+  };
+  return (
+    <input
+      id={id}
+      type="text"
+      inputMode={step === undefined ? 'text' : 'decimal'}
+      spellCheck={false}
+      autoComplete="off"
+      value={draft ?? format(value)}
+      aria-invalid={invalid || (draft !== null && parse(draft) === null)}
+      onFocus={(event) => event.target.select()}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') commit();
+        if (event.key === 'Escape') setDraft(null);
+        if (step === undefined || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+        event.preventDefault();
+        const base = Number((draft === null ? null : parse(draft)) ?? value);
+        const delta = step * (event.shiftKey ? 10 : 1) * (event.key === 'ArrowUp' ? 1 : -1);
+        setDraft(null);
+        onChange(Number((base + delta).toFixed(6)) as T);
+      }}
+      className={cx(FIELD, 'nodrag h-9 text-right font-mono text-small', className)}
+    />
+  );
+}
+
+const ACCEPT: Record<MediaKind, string> = {
+  video: 'video/*,.mkv,image/gif',
+  audio: 'audio/*',
+  image: 'image/*',
+};
+
+function AssetSelect({ id, accept, value, onChange }: {
+  id: string;
+  accept: MediaKind;
+  value: string | null;
+  onChange(value: string | null): void;
+}) {
+  const assets = useEditor((state) => state.assets);
+  const picker = useRef<HTMLInputElement>(null);
+  const suitable = Object.values(assets).filter((asset) => asset.kind === accept || asset.id === value);
+  return (
+    <div className="nodrag flex items-center gap-2">
+      <span className="relative min-w-0 grow">
+        <select
+          id={id}
+          value={value ?? ''}
+          onChange={(event) => onChange(event.target.value || null)}
+          className={cx(FIELD, 'h-10 w-full appearance-none truncate pr-9')}
+        >
+          <option value="">Не выбран</option>
+          {suitable.map((asset) => (
+            <option key={asset.id} value={asset.id}>{asset.name}</option>
+          ))}
+        </select>
+        <Icon
+          name="material-symbols:keyboard-arrow-down-rounded"
+          className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-on-surface-variant"
+        />
+      </span>
+      <button
+        type="button"
+        title="Загрузить файл"
+        aria-label="Загрузить файл"
+        onClick={() => picker.current?.click()}
+        className="state-layer flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary-container text-on-secondary-container"
+      >
+        <Icon name="material-symbols:upload-rounded" />
+      </button>
+      <input
+        ref={picker}
+        type="file"
+        hidden
+        accept={ACCEPT[accept]}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (file) void upload(file, onChange);
+        }}
+      />
+    </div>
+  );
+}

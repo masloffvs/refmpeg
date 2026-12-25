@@ -1,0 +1,17 @@
+{
+  "name": "@remppeg/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "bun src/index.ts", "typecheck": "tsc -p ." },
+  "dependencies": {
+    "@remppeg/infra": "workspace:*",
+    "@remppeg/node-sdk": "workspace:*",
+    "@remppeg/nodes": "workspace:*",
+    "@remppeg/protocol": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "hono": "^5.0.5",
+    "zod": "catalog:"
+  },
+  "devDependencies": { "@types/bun": "catalog:", "typescript": "catalog:" }
+}

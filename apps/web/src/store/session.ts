@@ -1,0 +1,264 @@
+import type { MediaKind } from '@remppeg/node-sdk';
+import type { ProjectDTO, ProjectEvent, Viewport } from '@remppeg/protocol';
+import type { XYPosition } from '@xyflow/react';
+import { api, uploadFile } from '../lib/api.ts';
+import {
+  addNode, applyAsset, applyJob, applyStates, forgetAsset, loadGraph, setUpload, toGraph, useEditor,
+} from './editor.ts';
+import { notify, reportError, useUi } from './ui.ts';
+
+/** Everything that ties the open project to the server: autosave, live events, runs, uploads. */
+interface Session {
+  projectId: string;
+  viewport: Viewport | null;
+  /** JSON of what the server has, to tell real edits from selection changes. */
+  saved: string;
+  closed: boolean;
+  timer: number;
+  /** Saves run one after another, so an older graph can never overwrite a newer one. */
+  queue: Promise<unknown>;
+}
+
+let session: Session | null = null;
+const SAVE_DELAY = 500;
+
+const serialize = (s: Session) =>
+  JSON.stringify({ graph: toGraph(useEditor.getState()), viewport: s.viewport });
+
+export async function openSession(projectId: string): Promise<{ project: ProjectDTO; close(): void }> {
+  const [project, assets, states] = await Promise.all([
+    api.project(projectId),
+    api.assets(projectId),
+    api.state(projectId),
+  ]);
+  const current: Session = {
+    projectId,
+    viewport: project.viewport,
+    saved: '',
+    closed: false,
+    timer: 0,
+    queue: Promise.resolve(),
+  };
+  loadGraph(project.graph, assets, states);
+  current.saved = serialize(current);
+  session = current;
+  useUi.setState({ saving: 'saved', menu: null });
+
+  const unsubscribe = useEditor.subscribe((state, previous) => {
+    if (state.nodes !== previous.nodes || state.edges !== previous.edges) scheduleSave(current);
+  });
+  const disconnect = connectSocket(current);
+  const beforeUnload = (event: BeforeUnloadEvent) => {
+    if (serialize(current) === current.saved) return;
+    void save(current);
+    event.preventDefault();
+  };
+  window.addEventListener('beforeunload', beforeUnload);
+
+  return {
+    project,
+    close() {
+      void save(current);
+      current.closed = true;
+      unsubscribe();
+      disconnect();
+      window.removeEventListener('beforeunload', beforeUnload);
+      if (session === current) session = null;
+    },
+  };
+}
+
+/* ── Autosave ────────────────────────────────────────────────────────────── */
+
+function scheduleSave(s: Session): void {
+  clearTimeout(s.timer);
+  s.timer = window.setTimeout(() => {
+    if (serialize(s) !== s.saved) void save(s);
+  }, SAVE_DELAY);
+}
+
+export function setViewport(viewport: Viewport): void {
+  if (!session) return;
+  session.viewport = viewport;
+  scheduleSave(session);
+}
+
+function save(s: Session): Promise<boolean> {
+  clearTimeout(s.timer);
+  const result = s.queue.then(async () => {
+    const body = serialize(s);
+    if (body === s.saved) return true;
+    const { graph, viewport } = JSON.parse(body) as { graph: ReturnType<typeof toGraph>; viewport: Viewport | null };
+    useUi.setState({ saving: 'saving' });
+    try {
+      const states = await api.saveGraph(s.projectId, graph, viewport);
+      s.saved = body;
+      if (s.closed) return true;
+      // Edited again meanwhile: this answer describes a graph that no longer exists.
+      if (serialize(s) === body) applyStates(states);
+      else scheduleSave(s);
+      useUi.setState({ saving: 'saved' });
+      return true;
+    } catch (error) {
+      useUi.setState({ saving: 'failed' });
+      reportError(error);
+      return false;
+    }
+  });
+  s.queue = result;
+  return result;
+}
+
+async function refresh(s: Session): Promise<void> {
+  if (serialize(s) !== s.saved) return void (await save(s));
+  try {
+    const states = await api.state(s.projectId);
+    if (!s.closed && serialize(s) === s.saved) applyStates(states);
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+/* ── Live events ─────────────────────────────────────────────────────────── */
+
+function connectSocket(s: Session): () => void {
+  let socket: WebSocket;
+  let attempt = 0;
+  let retry = 0;
+  let alive = true;
+  let everOnline = false;
+
+  const open = () => {
+    const url = new URL(`/ws?project=${s.projectId}`, location.href);
+    url.protocol = url.protocol.replace('http', 'ws');
+    socket = new WebSocket(url);
+    socket.onopen = () => {
+      attempt = 0;
+      alive = true;
+      useUi.setState({ connection: 'online' });
+      // Events sent while the socket was down are gone, so catch up with a snapshot.
+      if (everOnline) {
+        void refresh(s);
+        void api.assets(s.projectId).then((assets) => assets.forEach(applyAsset), () => {});
+      }
+      everOnline = true;
+    };
+    socket.onmessage = (message) => {
+      alive = true;
+      if (message.data !== 'pong') handleEvent(s, JSON.parse(message.data as string) as ProjectEvent);
+    };
+    socket.onclose = () => {
+      if (s.closed) return;
+      useUi.setState({ connection: 'offline' });
+      retry = window.setTimeout(open, Math.min(10_000, 500 * 2 ** attempt++));
+    };
+  };
+  open();
+
+  const heartbeat = window.setInterval(() => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    if (!alive) return socket.close();
+    alive = false;
+    socket.send('ping');
+  }, 20_000);
+
+  return () => {
+    clearInterval(heartbeat);
+    clearTimeout(retry);
+    socket.close();
+  };
+}
+
+function handleEvent(s: Session, event: ProjectEvent): void {
+  if (s.closed) return;
+  switch (event.type) {
+    case 'job':
+      return applyJob(event.job);
+    case 'asset':
+      applyAsset(event.asset);
+      if (event.asset.status === 'ready') void refresh(s);
+      if (event.asset.status === 'error') {
+        notify(`${event.asset.name}: ${event.asset.error}`, { tone: 'error' });
+      }
+      return;
+    case 'run':
+      // The graph may have changed while it was rendering; ask what still applies.
+      void refresh(s);
+  }
+}
+
+/* ── Runs ────────────────────────────────────────────────────────────────── */
+
+export async function run(targets: string[] = [], force = false): Promise<void> {
+  const s = session;
+  if (!s || !(await save(s))) return;
+  try {
+    const result = await api.run(s.projectId, targets, force);
+    applyStates(result.nodes);
+    if (result.runId) return;
+    const issue = result.issues[0];
+    if (issue) notify(issue.message, { tone: 'error' });
+    else notify('Всё уже посчитано, результат взят из кэша');
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+export async function cancel(): Promise<void> {
+  if (!session) return;
+  try {
+    await api.cancel(session.projectId);
+  } catch (error) {
+    reportError(error);
+  }
+}
+
+/* ── Media ───────────────────────────────────────────────────────────────── */
+
+const guessKind = (file: File): MediaKind => {
+  const kind = file.type.split('/')[0];
+  if (file.type === 'image/gif') return 'video';
+  return kind === 'audio' || kind === 'image' ? kind : 'video';
+};
+
+export async function upload(
+  file: File,
+  onCreated?: (assetId: string, kind: MediaKind) => void,
+): Promise<void> {
+  const s = session;
+  if (!s) return;
+  let id: string | null = null;
+  try {
+    const { asset, uploadUrl } = await api.createAsset(s.projectId, file.name, file.size);
+    id = asset.id;
+    applyAsset(asset);
+    setUpload(id, 0);
+    onCreated?.(id, guessKind(file));
+    await uploadFile(uploadUrl, file, (percent) => setUpload(asset.id, percent));
+    applyAsset(await api.completeAsset(id));
+  } catch (error) {
+    reportError(error);
+    if (id) await removeAsset(id);
+  } finally {
+    if (id) setUpload(id, null);
+  }
+}
+
+/** Drops files on the canvas: each becomes a source node right away, bytes follow. */
+export function uploadToCanvas(files: Iterable<File>, position: XYPosition): void {
+  [...files].forEach((file, i) => {
+    void upload(file, (asset, kind) =>
+      addNode(`source.${kind}`, { x: position.x + i * 32, y: position.y + i * 32 }, { asset }),
+    );
+  });
+}
+
+export async function removeAsset(id: string): Promise<void> {
+  try {
+    await api.deleteAsset(id);
+    forgetAsset(id);
+    if (session) await refresh(session);
+  } catch (error) {
+    reportError(error);
+  }
+}

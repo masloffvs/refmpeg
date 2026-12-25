@@ -1,0 +1,407 @@
+/**
+ * End-to-end check against a running stack: `docker compose up -d --build --wait && bun run e2e`.
+ * Goes through the gateway only, exactly like a browser. Scenarios are independent and
+ * run at the same time, each in a project of its own that is deleted afterwards.
+ */
+import { targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
+import { registry } from '../packages/nodes/src/index.ts';
+import type {
+  AssetDTO, JobDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, RunResultDTO,
+  SystemDTO,
+} from '../packages/protocol/src/index.ts';
+import { fixture, mark } from './fixture.ts';
+
+const WEB = process.env.WEB_URL ?? 'http://localhost:8090';
+/** Generous: a CI runner has a third of the cores of a workstation. */
+const TIMEOUT = 300_000;
+/** File links come without a host. */
+const file = (url: string) => new URL(url, WEB);
+
+let failures = 0;
+function check(name: string, ok: unknown, detail?: unknown): void {
+  if (!ok) failures++;
+  console.log(`${ok ? '  ok  ' : ' FAIL '} ${name}${ok || detail === undefined ? '' : ` → ${JSON.stringify(detail)}`}`);
+}
+
+async function http<T>(method: string, path: string, body?: unknown, expected?: number): Promise<T> {
+  const response = await fetch(`${WEB}/api${path}`, {
+    method,
+    ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }),
+  });
+  const text = await response.text();
+  if (expected ? response.status !== expected : !response.ok) {
+    throw new Error(`${method} ${path} → ${response.status} ${text}`);
+  }
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/* ── A project plus everything it has heard over the WebSocket ───────────── */
+
+class Project {
+  readonly events: ProjectEvent[] = [];
+  private constructor(
+    readonly id: string,
+    private readonly socket: WebSocket,
+  ) {}
+
+  static async create(name: string): Promise<Project> {
+    const { id } = await http<ProjectDTO>('POST', '/projects', { name }, 201);
+    const socket = new WebSocket(`${WEB.replace('http', 'ws')}/ws?project=${id}`);
+    await new Promise((resolve, reject) => {
+      socket.onopen = resolve;
+      socket.onerror = reject;
+    });
+    const pong = new Promise((resolve) => (socket.onmessage = resolve));
+    socket.send('ping');
+    await pong;
+    const project = new Project(id, socket);
+    socket.onmessage = (event) => project.events.push(JSON.parse(String(event.data)) as ProjectEvent);
+    return project;
+  }
+
+  async until<T>(what: string, find: () => T | undefined | false): Promise<T> {
+    const deadline = Date.now() + TIMEOUT;
+    for (;;) {
+      const found = find();
+      if (found) return found;
+      if (Date.now() > deadline) throw new Error(`Timed out: ${what}`);
+      await Bun.sleep(30);
+    }
+  }
+
+  async upload(source: File): Promise<AssetDTO> {
+    const { asset, uploadUrl } = await http<{ asset: AssetDTO; uploadUrl: string }>(
+      'POST', `/projects/${this.id}/assets`, { name: source.name, size: source.size }, 201,
+    );
+    const put = await fetch(file(uploadUrl), { method: 'PUT', body: source });
+    if (!put.ok) throw new Error(`Upload failed: ${put.status} ${await put.text()}`);
+    await http('POST', `/assets/${asset.id}/complete`);
+    return this.until(`asset ${source.name}`, () =>
+      this.events.flatMap((e) => (e.type === 'asset' && e.asset.id === asset.id && ['ready', 'error'].includes(e.asset.status) ? [e.asset] : []))[0],
+    );
+  }
+
+  save = (graph: Graph) => http<NodeStates>('PUT', `/projects/${this.id}/graph`, { graph, viewport: null });
+  state = () => http<NodeStates>('GET', `/projects/${this.id}/state`);
+  start = (targets: string[] = [], force = false) =>
+    http<RunResultDTO>('POST', `/projects/${this.id}/runs`, { targets, force });
+
+  async run(targets: string[] = [], force = false) {
+    const result = await this.start(targets, force);
+    const status = result.runId ? await this.finished(result.runId) : 'nothing to do';
+    const jobs = result.runId ? this.jobs(result.runId) : [];
+    return { ...result, status, jobs, state: await this.state() };
+  }
+  finished = (runId: string) =>
+    this.until(`run ${runId}`, () => this.events.flatMap((e) => (e.type === 'run' && e.runId === runId ? [e.status] : []))[0]);
+  /** The last event of every job in a run. */
+  jobs(runId: string): JobDTO[] {
+    const last = new Map<string, JobDTO>();
+    for (const event of this.events) if (event.type === 'job' && event.job.runId === runId) last.set(event.job.id, event.job);
+    return [...last.values()];
+  }
+
+  async dispose() {
+    this.socket.close();
+    await http('DELETE', `/projects/${this.id}`);
+  }
+}
+
+/** `n('trim', 'video.trim', { start: 1 }, { 'in:video': 'src.video' })` */
+type Spec = [id: string, type: string, params?: Record<string, unknown>, links?: Record<string, string>];
+const build = (...specs: Spec[]): Graph => ({
+  version: 1,
+  nodes: specs.map(([id, type, params = {}], i) => ({ id, type, params, position: { x: i * 320, y: 0 } })),
+  edges: specs.flatMap(([target, , , links = {}]) =>
+    Object.entries(links).map(([targetHandle, from]) => {
+      const [source, output] = from.split('.') as [string, string];
+      return { id: `${from}→${target}.${targetHandle}`, source, sourceHandle: `out:${output}`, target, targetHandle };
+    }),
+  ),
+});
+const media = (outputs: OutputsDTO | null | undefined, name = 'video') => {
+  const artifact = outputs?.[name];
+  return artifact && 'info' in artifact ? artifact : undefined;
+};
+const near = (a: number | null | undefined, b: number, tolerance = 0.15) =>
+  a !== null && a !== undefined && Math.abs(a - b) <= tolerance;
+
+/* ── Scenarios ───────────────────────────────────────────────────────────── */
+
+async function everyNode(p: Project, clip: File, silent: File, tone: File, picture: File) {
+  const [a, b, sound, image] = await Promise.all([clip, silent, tone, picture].map((source) => p.upload(source)));
+  const src = { 'in:video': 'src.video' };
+  const graph = build(
+    ['src', 'source.video', { asset: a!.id }],
+    ['mute', 'source.video', { asset: b!.id }],
+    ['tone', 'source.audio', { asset: sound!.id }],
+    ['pic', 'source.image', { asset: image!.id }],
+    ['two', 'value.number', { value: 2 }],
+    ['half', 'value.math', { operation: 'divide', b: 4 }, { 'param:a': 'two.value' }],
+    ['title', 'value.text', { value: "It's 100%: «тест», [a];b\\n" }],
+    ['info', 'value.media-info', {}, { 'in:media': 'trim.video' }],
+    ['label', 'adapter.number-to-text', { template: '{value} px' }, { 'in:number': 'info.width' }],
+    ['trim', 'video.trim', { start: 1, end: 3 }, src],
+    ['copy', 'video.trim', { start: 0, end: 2, accurate: false }, src],
+    ['concat', 'video.concat', {}, { 'in:a': 'src.video', 'in:b': 'mute.video', 'in:c': 'trim.video' }],
+    ['xfade', 'video.crossfade', { duration: 0.5 }, { 'in:a': 'trim.video', 'in:b': 'mute.video' }],
+    ['speed', 'video.speed', {}, { ...src, 'param:factor': 'two.value' }],
+    ['slow', 'video.speed', {}, { ...src, 'param:factor': 'half.value' }],
+    ['fade', 'video.fade', {}, src],
+    ['resize', 'video.resize', { width: 300, height: 401, fit: 'cover' }, src],
+    ['crop', 'video.crop', { left: 25, right: 25, top: 10 }, src],
+    ['rotate', 'video.rotate', { angle: '90', flipX: true }, src],
+    ['grade', 'color.grade', { saturation: 0, temperature: 4000, hue: 20 }, src],
+    ['blur', 'color.blur', { radius: 4 }, src],
+    ['overlay', 'composite.overlay', { opacity: 60 }, { 'in:base': 'src.video', 'in:layer': 'pic.image' }],
+    ['pip', 'composite.overlay', { anchor: 'center' }, { 'in:base': 'src.video', 'in:layer': 'mute.video' }],
+    ['text', 'composite.text', {}, { ...src, 'param:text': 'title.value' }],
+    ['caption', 'composite.text', { position: 'top' }, { ...src, 'param:text': 'label.text' }],
+    ['key', 'composite.chromakey', {}, { 'in:foreground': 'mute.video', 'in:background': 'pic.image' }],
+    ['audio', 'adapter.extract-audio', {}, src],
+    ['volume', 'audio.volume', { gain: -6, fadeIn: 0.5, fadeOut: 0.5 }, { 'in:audio': 'audio.audio' }],
+    ['loud', 'audio.loudness', {}, { 'in:audio': 'tone.audio' }],
+    ['mix', 'audio.mix', {}, { 'in:a': 'volume.audio', 'in:b': 'loud.audio' }],
+    ['attach', 'audio.attach', { mode: 'mix' }, { ...src, 'in:audio': 'mix.audio' }],
+    ['loop', 'audio.attach', { loop: true }, { 'in:video': 'mute.video', 'in:audio': 'tone.audio' }],
+    ['frame', 'adapter.extract-frame', { time: 99 }, src],
+    ['still', 'adapter.image-to-video', { duration: 1.5 }, { 'in:image': 'frame.image' }],
+    ['zoom', 'adapter.image-to-video', { duration: 1, zoom: 20 }, { 'in:image': 'pic.image' }],
+    ['wave', 'adapter.waveform', {}, { 'in:audio': 'tone.audio' }],
+    ['h264', 'output.export', {}, src],
+    ['h265', 'output.export', { format: 'mp4-h265', quality: 'small' }, src],
+    ['vp9', 'output.export', { format: 'webm-vp9', quality: 'small', fps: '24' }, { 'in:video': 'trim.video' }],
+    ['prores', 'output.export', { format: 'mov-prores' }, src],
+    ['gif', 'output.gif', { width: 160 }, src],
+  );
+  const covered = new Set(graph.nodes.map((node) => node.type));
+  check('nodes: every registered node is exercised', registry.all.every((d) => covered.has(d.id)), registry.all.filter((d) => !covered.has(d.id)).map((d) => d.id));
+  await p.save(graph);
+  const { status, jobs, state } = await p.run();
+  check('nodes: the run completes', status === 'completed', status);
+  for (const job of jobs) {
+    if (job.status === 'completed') continue;
+    const trace = p.events.flatMap((e) => (e.type === 'job' && e.job.id === job.id ? [`${e.job.status} ${Math.round(e.job.progress)} ${e.job.worker}`] : []));
+    check(`nodes: ${job.nodeId} ended as completed`, false, { error: job.error, trace });
+  }
+  check('nodes: work is spread over replicas', new Set(jobs.map((job) => job.worker)).size > 1, jobs.map((j) => j.worker));
+
+  const out = (id: string, name?: string) => media(state[id]?.outputs, name)?.info;
+  const length = (id: string, seconds: number, name?: string) =>
+    check(`nodes: ${id} lasts ${seconds}s`, near(out(id, name)?.duration, seconds), out(id, name));
+  const size = (id: string, w: number, h: number) =>
+    check(`nodes: ${id} is ${w}×${h}`, out(id)?.width === w && out(id)?.height === h, out(id));
+  length('trim', 2);
+  length('concat', 4 + 3 + 2);
+  length('xfade', 2 + 3 - 0.5);
+  length('speed', 2);
+  length('slow', 8);
+  length('overlay', 4);
+  length('attach', 4);
+  length('loop', 3);
+  length('still', 1.5);
+  length('zoom', 1);
+  length('wave', 3);
+  length('mix', 4, 'audio');
+  size('resize', 300, 402);
+  size('crop', 320, 324);
+  size('rotate', 360, 640);
+  check('nodes: a clip without sound gets some in concat', out('concat')?.hasAudio);
+  check('nodes: numbers travel through text', state.label?.outputs?.text && 'value' in state.label.outputs.text && state.label.outputs.text.value === '640 px', state.label);
+  check('nodes: ProRes and HEVC come with a browser proxy', media(state.prores?.outputs)?.previewUrl && media(state.h265?.outputs)?.previewUrl);
+  check('nodes: H.264 needs no proxy', media(state.h264?.outputs) && !media(state.h264?.outputs)?.previewUrl);
+}
+
+async function caching(p: Project, clip: File) {
+  const asset = await p.upload(clip);
+  const graph = (saturation: number, end = 2.5) =>
+    build(
+      ['src', 'source.video', { asset: asset.id }],
+      ['trim', 'video.trim', { start: 0.5, end }, { 'in:video': 'src.video' }],
+      ['grade', 'color.grade', { saturation }, { 'in:video': 'trim.video' }],
+      ['gif', 'output.gif', {}, { 'in:video': 'grade.video' }],
+      ['blur', 'color.blur', {}, { 'in:video': 'trim.video' }],
+      ['orphan', 'video.trim', {}],
+    );
+  const ran = (jobs: JobDTO[]) => jobs.map((job) => job.nodeId).sort().join();
+  const salt = 1 + Math.random() / 10;
+
+  await p.save(graph(salt));
+  const first = await p.run();
+  check('cache: first run renders every ready node, the unfinished one is skipped', ran(first.jobs) === 'blur,gif,grade,trim' && first.status === 'completed', first.jobs);
+  check('cache: the unfinished node is reported', first.issues.some((issue) => issue.nodeId === 'orphan'));
+
+  const again = await p.run();
+  check('cache: a second run starts no jobs', again.runId === null && again.state.gif?.outputs !== null);
+
+  const edited = await p.save(graph(salt + 0.5));
+  check('cache: an edit invalidates only what is below it', edited.trim?.outputs && edited.blur?.outputs && !edited.grade?.outputs && !edited.gif?.outputs);
+  const partial = await p.run();
+  check('cache: only the edited branch renders again', ran(partial.jobs) === 'gif,grade', ran(partial.jobs));
+
+  const reverted = await p.save(graph(salt));
+  check('cache: undoing the edit restores results without a run', reverted.grade?.outputs && reverted.gif?.outputs);
+
+  const forced = await p.run(['trim'], true);
+  check('cache: force renders the target again', ran(forced.jobs) === 'trim' && forced.jobs[0]?.status === 'completed', forced.jobs);
+  check('cache: identical bytes keep everything below valid', forced.state.gif?.outputs && forced.state.blur?.outputs, forced.state.gif);
+
+  // The same file in another project has the same content hash.
+  const other = await Project.create('e2e cache twin');
+  try {
+    const twin = await other.upload(clip);
+    const states = await other.save(build(
+      ['x', 'source.video', { asset: twin.id }],
+      ['y', 'video.trim', { start: 0.5, end: 2.5 }, { 'in:video': 'x.video' }],
+    ));
+    check('cache: results are shared between projects', states.y?.status === 'cached', states.y?.status);
+  } finally {
+    await other.dispose();
+  }
+
+  const listed = (await http<ProjectSummaryDTO[]>('GET', '/projects')).find((project) => project.id === p.id);
+  check('projects: the list shows a cover and a node count', listed?.thumbUrl && listed.nodeCount === 6, listed);
+
+  const url = media(first.state.trim?.outputs)!.url!;
+  const range = await fetch(file(url), { headers: { range: 'bytes=100-199' } });
+  check('media: presigned URL answers Range with 206', range.status === 206 && (await range.arrayBuffer()).byteLength === 100, range.status);
+  const download = await fetch(`${WEB}/api/cache/${first.state.gif!.inputHash}/image/download?name=${encodeURIComponent('Мой клип')}`);
+  check('media: download is an attachment with a readable name', decodeURIComponent(download.headers.get('content-disposition') ?? '').includes('Мой клип.gif'), download.headers.get('content-disposition'));
+
+  const two = await Promise.all([p.save(graph(salt + 0.9)).then(() => p.start()), Bun.sleep(300).then(() => p.start())]);
+  await Promise.all(two.flatMap((run) => (run.runId ? [p.finished(run.runId)] : [])));
+  const grades = two.flatMap((run) => (run.runId ? p.jobs(run.runId) : [])).filter((job) => job.nodeId === 'grade');
+  check('cache: overlapping runs render a hash once', grades.filter((job) => job.status === 'completed').length === 1, grades.map((job) => job.status));
+}
+
+async function trouble(p: Project, clip: File) {
+  const asset = await p.upload(clip);
+  const src: Spec = ['src', 'source.video', { asset: asset.id }];
+  const salt = Math.random();
+
+  await p.save(build(
+    src,
+    ['heavy', 'video.resize', { width: 3840, height: 2160, background: '#0000FF' }, { 'in:video': 'src.video' }],
+    ['slow', 'color.blur', { radius: 20 + salt }, { 'in:video': 'heavy.video' }],
+    ['after', 'output.gif', {}, { 'in:video': 'slow.video' }],
+  ));
+  const { runId } = await p.start(['after'], false);
+  if (!runId) throw new Error('nothing started');
+  const progress = () => p.events.flatMap((e) => (e.type === 'job' && e.job.runId === runId && e.job.nodeId === 'slow' && e.job.status === 'processing' ? [e.job.progress] : []));
+  await p.until('real progress', () => progress().some((value) => value > 0 && value < 100));
+  check('live: progress only grows', progress().every((value, i, all) => i === 0 || value >= all[i - 1]!), progress());
+  const pressed = Date.now();
+  await http('DELETE', `/projects/${p.id}/runs`);
+  check('cancel: the run closes as canceled', (await p.finished(runId)) === 'canceled');
+  check('cancel: it takes effect at once', Date.now() - pressed < 2000, Date.now() - pressed);
+  await Bun.sleep(1500);
+  const ffmpeg = await Bun.$`docker compose exec -T --index 1 worker sh -c "cat /proc/*/comm; ls /tmp" ; docker compose exec -T --index 2 worker sh -c "ls /tmp"; docker compose exec -T --index 3 worker sh -c "ls /tmp"`.quiet().text();
+  check('cancel: no job directory of the cancelled run is left', !p.jobs(runId).some((job) => ffmpeg.includes(job.id)), ffmpeg);
+
+  await p.save(build(
+    src,
+    ['fade', 'video.fade', { fadeIn: 4, fadeOut: 4 }, { 'in:video': 'src.video' }],
+    ['next', 'color.blur', {}, { 'in:video': 'fade.video' }],
+    ['ok', 'video.crop', { left: 10 + salt }, { 'in:video': 'src.video' }],
+  ));
+  const failed = await p.run();
+  const by = (id: string) => failed.jobs.find((job) => job.nodeId === id);
+  check('errors: the message is written for people', failed.state.fade?.error === 'Сумма фейдов длиннее самого клипа', failed.state.fade);
+  check('errors: dependents are dropped, other branches finish', by('next')?.status === 'canceled' && by('ok')?.status === 'completed' && failed.status === 'error', failed.jobs);
+
+  const zero = await p.save(build(['div', 'value.math', { operation: 'divide', a: 1, b: 0 }]));
+  check('errors: inline nodes report theirs without a run', zero.div?.error === 'Деление на ноль', zero.div);
+
+  const cycle = build(
+    ['a', 'color.blur', {}, { 'in:video': 'b.video' }],
+    ['b', 'color.blur', {}, { 'in:video': 'a.video' }],
+  );
+  await http('PUT', `/projects/${p.id}/graph`, { graph: cycle, viewport: null }, 422);
+  check('api: a cyclic graph is refused', true);
+  await http('GET', '/projects/not-a-uuid', undefined, 404);
+  await http('POST', '/projects', { name: '' }, 400);
+  check('api: bad input gets 4xx', true);
+}
+
+async function uploads(p: Project, tone: File) {
+  const playlist = '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nfile:///etc/passwd\n#EXT-X-ENDLIST\n';
+  const [evil, script, text, sound] = await Promise.all([
+    p.upload(new File([playlist], 'movie.mp4')),
+    p.upload(new File(["ffconcat version 1.0\nfile '/etc/passwd'\n"], 'list.mp4')),
+    p.upload(new File(['hello'], 'notes.txt')),
+    p.upload(tone),
+  ]);
+  check('uploads: an HLS playlist in disguise is refused', evil!.status === 'error', evil);
+  check('uploads: an ffconcat script is refused', script!.status === 'error', script);
+  check('uploads: a text file is refused', text!.status === 'error', text);
+  check('uploads: an mp3 is recognised as audio', sound!.kind === 'audio' && sound!.status === 'ready', sound);
+
+  const states = await p.save(build(['v', 'source.video', { asset: sound!.id }]));
+  check('uploads: an audio file cannot pose as video', states.v?.status === 'error', states.v);
+  await http('DELETE', `/assets/${sound!.id}`);
+  check('uploads: a deleted file is gone', (await http<AssetDTO[]>('GET', `/projects/${p.id}/assets`)).every((a) => a.id !== sound!.id));
+}
+
+async function gateway(p: Project, picture: File) {
+  const ps = await Bun.$`docker compose ps --format json`.quiet().text();
+  const open = ps.trim().split('\n').flatMap((line) => {
+    const { Service, Publishers } = JSON.parse(line) as { Service: string; Publishers: { PublishedPort: number }[] | null };
+    return (Publishers ?? []).filter((port) => port.PublishedPort > 0).map((port) => `${Service}:${port.PublishedPort}`);
+  });
+  check('gateway: nothing else publishes a port', open.length === 1 && open[0]!.startsWith('gateway:'), open);
+
+  const asset = await p.upload(picture);
+  const url = asset.artifact && 'url' in asset.artifact ? asset.artifact.url! : '';
+  const status = async (path: string | URL, init?: RequestInit) => (await fetch(new URL(path, WEB), init)).status;
+  const signed = await fetch(file(url));
+  check('gateway: a signed link opens the file', signed.status === 200 && (await signed.arrayBuffer()).byteLength === picture.size, signed.status);
+  check('gateway: a stored file cannot run scripts', signed.headers.get('content-security-policy')?.startsWith('sandbox;'), signed.headers.get('content-security-policy'));
+  const alias = new URL(url, WEB.replace('localhost', '127.0.0.1'));
+  check('gateway: the link works at any address of the editor', (await status(alias)) === 200);
+  check('gateway: no signature, no file', (await status(file(url).pathname)) === 403);
+  check('gateway: a link opens only the file it was signed for', (await status(url.replace(asset.id, crypto.randomUUID()))) === 403);
+  check('gateway: the bucket cannot be listed', (await status('/remppeg/')) === 403 && (await status('/remppeg/?list-type=2')) === 403);
+  check('gateway: a file cannot be deleted by its link', (await status(url, { method: 'DELETE' })) === 403 && (await status(url)) === 200);
+  const admin = await fetch(new URL('/minio/admin/v3/info', WEB));
+  check('gateway: MinIO admin has no route', (await admin.text()).includes('<div id="root">'), admin.status);
+  const page = await fetch(WEB, { headers: { 'accept-encoding': 'gzip' } });
+  const script = /src="(\/assets\/[^"]+\.js)"/.exec(await page.text())?.[1] ?? '';
+  const bundle = await fetch(new URL(script, WEB), { headers: { 'accept-encoding': 'gzip' } });
+  check('gateway: scripts are compressed', bundle.headers.get('content-encoding') === 'gzip' || bundle.headers.get('vary')?.includes('Accept-Encoding'), Object.fromEntries(bundle.headers));
+}
+
+/* ── Run ─────────────────────────────────────────────────────────────────── */
+
+for (const definition of registry.all) targetPorts(definition);
+const started = Date.now();
+const system = await http<SystemDTO>('GET', '/system');
+check('system: several workers listen to one queue', system.workers >= 2, system);
+
+const pitch = 200 + Math.random() * 100;
+const [clip, silent, tone, picture] = await Promise.all([
+  fixture('clip.mp4', `-f lavfi -i "testsrc2=s=640x360:r=30:d=4,${mark}" -f lavfi -i sine=${pitch}:d=4 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest`),
+  fixture('silent.mkv', `-f lavfi -i "color=0x00B140:s=480x480:r=25:d=3,drawbox=x=100:y=100:w=200:h=200:color=red:t=fill,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`),
+  fixture('tone.mp3', `-f lavfi -i sine=${pitch}:d=3 -c:a libmp3lame`),
+  fixture('picture.png', `-f lavfi -i "testsrc=s=801x451,${mark}" -frames:v 1`),
+]);
+
+const scenario = async (name: string, body: (project: Project) => Promise<void>) => {
+  const project = await Project.create(`e2e ${name}`);
+  try {
+    await body(project);
+  } catch (error) {
+    check(`${name}: ${error instanceof Error ? error.message : error}`, false);
+  } finally {
+    await project.dispose();
+  }
+};
+await Promise.all([
+  scenario('nodes', (p) => everyNode(p, clip!, silent!, tone!, picture!)),
+  scenario('cache', (p) => caching(p, clip!)),
+  scenario('trouble', (p) => trouble(p, clip!)),
+  scenario('uploads', (p) => uploads(p, tone!)),
+  scenario('gateway', (p) => gateway(p, picture!)),
+]);
+
+console.log(`\n${failures === 0 ? 'All checks passed' : `${failures} checks FAILED`} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+process.exit(failures === 0 ? 0 : 1);

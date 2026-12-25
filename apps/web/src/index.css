@@ -1,0 +1,264 @@
+@import 'tailwindcss';
+@import '@xyflow/react/dist/base.css' layer(base);
+
+/* Material 3 dark scheme, tones of the seed #415F91. The product has no light theme. */
+@theme {
+  --color-*: initial;
+  --color-surface: #111318;
+  --color-surface-container-lowest: #0c0e13;
+  --color-surface-container-low: #191c20;
+  --color-surface-container: #1d2024;
+  --color-surface-container-high: #282a2f;
+  --color-surface-container-highest: #33353a;
+  --color-on-surface: #e2e2e9;
+  --color-on-surface-variant: #c4c6d0;
+  --color-outline: #8e9099;
+  --color-outline-variant: #44474f;
+  --color-inverse-surface: #e2e2e9;
+  --color-inverse-on-surface: #2e3036;
+  --color-inverse-primary: #415f91;
+  --color-primary: #aac7ff;
+  --color-on-primary: #0a305f;
+  --color-primary-container: #284777;
+  --color-on-primary-container: #d6e3ff;
+  --color-secondary: #bec6dc;
+  --color-on-secondary: #283141;
+  --color-secondary-container: #3e4759;
+  --color-on-secondary-container: #dae2f9;
+  --color-tertiary: #ddbce0;
+  --color-on-tertiary: #3f2844;
+  --color-tertiary-container: #573e5c;
+  --color-on-tertiary-container: #fad8fd;
+  --color-error: #ffb4ab;
+  --color-on-error: #690005;
+  --color-error-container: #93000a;
+  --color-on-error-container: #ffdad6;
+  --color-scrim: #000000;
+
+  /* Port kinds: tone 80 of five hues, so they read as one family on dark surfaces. */
+  --color-port-video: #8ab4ff;
+  --color-port-audio: #7ddba3;
+  --color-port-image: #f5bd6f;
+  --color-port-number: #d3bbff;
+  --color-port-string: #ffb1c5;
+
+  --font-sans: 'Roboto Flex Variable', system-ui, sans-serif;
+  --font-mono: 'Roboto Mono Variable', ui-monospace, monospace;
+
+  /* M3 type scale, only the roles in use. */
+  --text-*: initial;
+  --text-headline: 1.75rem;
+  --text-headline--line-height: 2.25rem;
+  --text-title-lg: 1.375rem;
+  --text-title-lg--line-height: 1.75rem;
+  --text-title: 1rem;
+  --text-title--line-height: 1.5rem;
+  --text-title--letter-spacing: 0.009em;
+  --text-title--font-weight: 500;
+  --text-label: 0.875rem;
+  --text-label--line-height: 1.25rem;
+  --text-label--letter-spacing: 0.007em;
+  --text-label--font-weight: 500;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-body--letter-spacing: 0.01em;
+  --text-small: 0.75rem;
+  --text-small--line-height: 1rem;
+  --text-small--letter-spacing: 0.02em;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --animate-enter: enter 180ms var(--ease-standard);
+  --animate-sweep: sweep 1.4s infinite var(--ease-standard);
+
+  @keyframes enter {
+    from {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+  @keyframes sweep {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(300%);
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-surface text-body text-on-surface font-sans antialiased;
+    overscroll-behavior: none;
+  }
+  button:not(:disabled),
+  select,
+  summary {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-outline-variant) transparent;
+  }
+  ::selection {
+    background: var(--color-primary-container);
+    color: var(--color-on-primary-container);
+  }
+}
+
+@layer components {
+  /* M3 state layer: the content colour washed over the container on hover, focus and press. */
+  .state-layer {
+    position: relative;
+  }
+  .state-layer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: currentColor;
+    opacity: 0;
+    transition: opacity 150ms var(--ease-standard);
+    pointer-events: none;
+  }
+  .state-layer:hover:not(:disabled)::after {
+    opacity: 0.08;
+  }
+  .state-layer:focus-visible::after,
+  .state-layer:active:not(:disabled)::after {
+    opacity: 0.12;
+  }
+
+  /* M3 slider: thick track, bar handle, gap between the two. --fill is 0–100%. */
+  .slider {
+    appearance: none;
+    width: 100%;
+    height: 28px;
+    background: transparent;
+    cursor: pointer;
+  }
+  .slider::-webkit-slider-runnable-track {
+    height: 10px;
+    border-radius: 5px;
+    background: linear-gradient(
+      to right,
+      var(--color-primary) calc(var(--fill) - 5px),
+      transparent calc(var(--fill) - 5px) calc(var(--fill) + 5px),
+      var(--color-secondary-container) calc(var(--fill) + 5px)
+    );
+  }
+  .slider::-webkit-slider-thumb {
+    appearance: none;
+    width: 4px;
+    height: 24px;
+    margin-top: -7px;
+    border-radius: 2px;
+    background: var(--color-primary);
+  }
+  .slider::-moz-range-track {
+    height: 10px;
+    border-radius: 5px;
+    background: var(--color-secondary-container);
+  }
+  .slider::-moz-range-progress {
+    height: 10px;
+    border-radius: 5px;
+    background: var(--color-primary);
+  }
+  .slider::-moz-range-thumb {
+    width: 4px;
+    height: 24px;
+    border: 0;
+    border-radius: 2px;
+    background: var(--color-primary);
+  }
+  .slider:disabled {
+    opacity: 0.38;
+    cursor: default;
+  }
+
+  .port-handle.react-flow__handle {
+    width: 14px;
+    height: 14px;
+    border: 3px solid var(--port);
+    border-radius: 50%;
+    background: var(--color-surface-container);
+    transition:
+      box-shadow 150ms var(--ease-standard),
+      opacity 150ms var(--ease-standard);
+  }
+  .port-handle.react-flow__handle[data-connected='true'] {
+    background: var(--port);
+  }
+  .port-handle.react-flow__handle::before {
+    content: '';
+    position: absolute;
+    inset: -11px;
+    border-radius: 50%;
+  }
+  .port-handle.react-flow__handle:hover,
+  .port-handle.react-flow__handle.connectingfrom,
+  .port-handle.react-flow__handle.valid {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--port) 28%, transparent);
+  }
+  /* While a link is being dragged, ports that cannot take it step back. */
+  .port-handle.react-flow__handle[data-compatible='false'] {
+    opacity: 0.25;
+  }
+
+  .edge-flow {
+    stroke-dasharray: 3 13;
+    stroke-linecap: round;
+    animation: edge-flow 700ms linear infinite;
+  }
+}
+
+@keyframes edge-flow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+.react-flow {
+  --xy-background-color: var(--color-surface-container-lowest);
+  --xy-background-pattern-color: var(--color-outline-variant);
+  --xy-minimap-background-color: var(--color-surface-container-low);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--color-surface-container-lowest) 70%, transparent);
+  --xy-selection-background-color: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  --xy-selection-border: 1px solid var(--color-primary);
+}
+.react-flow__node:focus-visible {
+  outline: none;
+}
+.react-flow__minimap-svg {
+  border-radius: 16px;
+}
+.react-flow__attribution {
+  background: transparent;
+  color: var(--color-outline);
+}
+.react-flow__attribution a {
+  color: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

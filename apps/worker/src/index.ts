@@ -1,0 +1,68 @@
+import {
+  CANCEL_CHANNEL, createRedis, db, jobs, QUEUE, settleJob, type QueueJobName, type QueuePayload,
+} from '@remppeg/infra';
+import { DelayedError, Worker, type Job } from 'bullmq';
+import { eq } from 'drizzle-orm';
+import { failAsset, ingestAsset } from './ingest.ts';
+import { BusyError, runNode, WORKER_NAME } from './run-node.ts';
+
+const controllers = new Map<string, AbortController>();
+
+const worker = new Worker<QueuePayload, void, QueueJobName>(
+  QUEUE,
+  async (job, token) => {
+    const id = 'jobId' in job.data ? job.data.jobId : job.data.assetId;
+    const controller = new AbortController();
+    // Registered before the first query, so a cancel that arrives in between is not missed.
+    controllers.set(id, controller);
+    try {
+      if ('jobId' in job.data) await runNode(id, controller.signal);
+      else await ingestAsset(id, controller.signal);
+    } catch (error) {
+      if (!(error instanceof BusyError)) throw error;
+      await job.moveToDelayed(Date.now() + 1000, token);
+      throw new DelayedError();
+    } finally {
+      controllers.delete(id);
+    }
+  },
+  {
+    connection: createRedis(),
+    concurrency: Number(process.env.WORKER_CONCURRENCY ?? 1),
+    // A dead replica stops renewing its lock, and another one picks the job up in ~15–25 s.
+    lockDuration: 15_000,
+    stalledInterval: 10_000,
+    maxStalledCount: 3,
+  },
+);
+
+/** Reached only when every retry is spent, or a job kept killing the replicas that ran it. */
+worker.on('failed', async (job: Job<QueuePayload, void, QueueJobName> | undefined, error) => {
+  console.error(`job ${job?.id} failed (attempt ${job?.attemptsMade})`, error);
+  if (!job || (job.attemptsMade < (job.opts.attempts ?? 1) && !job.finishedOn)) return;
+  const message = `Сбой воркера: ${error.message}`;
+  try {
+    if ('assetId' in job.data) return void (await failAsset(job.data.assetId, message));
+    const [row] = await db.select().from(jobs).where(eq(jobs.id, job.data.jobId));
+    if (row) await settleJob(row, { status: 'error', error: message });
+  } catch (cause) {
+    console.error('could not record the failure', cause);
+  }
+});
+worker.on('error', (error) => console.error('worker error', error.message));
+
+const subscriber = createRedis();
+subscriber.on('message', (_channel: string, payload: string) => {
+  for (const id of JSON.parse(payload) as string[]) controllers.get(id)?.abort();
+});
+await subscriber.subscribe(CANCEL_CHANNEL);
+
+/** `docker compose stop` and scale-downs let the current job finish first. */
+async function shutdown() {
+  await worker.close();
+  process.exit(0);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+console.log(`Worker ${WORKER_NAME} is ready`);

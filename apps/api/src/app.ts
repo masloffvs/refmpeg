@@ -1,0 +1,245 @@
+import {
+  cancelRuns, db, findCached, jobs, mediaAssets, projects, publishAsset, queue, redis, storage,
+  toAssetDTO, toJobDTO, type ProjectRow,
+} from '@remppeg/infra';
+import { emptyGraph, isMediaArtifact } from '@remppeg/node-sdk';
+import {
+  createAssetSchema, createProjectSchema, MAX_UPLOAD_BYTES, renameProjectSchema, saveGraphSchema,
+  startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO,
+} from '@remppeg/protocol';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { Hono, type Context } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import { z } from 'zod';
+import { graphStates, startRun } from './planner.ts';
+import { signAsset, signJob, signStates } from './urls.ts';
+
+const notFound = (what: string) => new HTTPException(404, { message: `${what} не найден` });
+
+async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
+  const parsed = schema.safeParse(await c.req.json().catch(() => undefined));
+  if (parsed.success) return parsed.data;
+  throw new HTTPException(400, { message: z.prettifyError(parsed.error) });
+}
+
+/** Anything that is not a UUID cannot exist, and Postgres would answer it with a 500. */
+function uuidParam(c: Context, what: string): string {
+  const id = c.req.param('id');
+  if (!z.uuid().safeParse(id).success) throw notFound(what);
+  return id!;
+}
+
+async function getProject(c: Context): Promise<ProjectRow> {
+  const [row] = await db.select().from(projects).where(eq(projects.id, uuidParam(c, 'Проект')));
+  if (!row) throw notFound('Проект');
+  return row;
+}
+
+const toProjectDTO = (row: ProjectRow): ProjectDTO => ({
+  id: row.id,
+  name: row.name,
+  graph: row.graphJson,
+  viewport: row.viewport,
+  updatedAt: row.updatedAt.toISOString(),
+});
+
+const assetPrefix = (projectId: string, assetId = '') => `projects/${projectId}/assets/${assetId}`;
+
+export const app = new Hono().basePath('/api');
+
+app.onError((error, c) => {
+  if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
+  console.error(error);
+  return c.json({ error: 'Внутренняя ошибка сервера' }, 500);
+});
+app.notFound((c) => c.json({ error: 'Не найдено' }, 404));
+
+app.get('/health', async (c) => {
+  await Promise.all([db.execute(sql`select 1`), redis.ping()]);
+  return c.json({ ok: true });
+});
+
+app.get('/system', async (c) => {
+  const [workers, counts] = await Promise.all([
+    queue.getWorkersCount(),
+    queue.getJobCounts('active', 'waiting', 'delayed'),
+  ]);
+  return c.json({
+    workers,
+    active: counts.active ?? 0,
+    waiting: (counts.waiting ?? 0) + (counts.delayed ?? 0),
+  } satisfies SystemDTO);
+});
+
+/* ── Projects ────────────────────────────────────────────────────────────── */
+
+app.get('/projects', async (c) => {
+  const rows = await db
+    .select({
+      id: projects.id,
+      name: projects.name,
+      updatedAt: projects.updatedAt,
+      nodeCount: sql<number>`jsonb_array_length(${projects.graphJson} -> 'nodes')`.mapWith(Number),
+      // The freshest rendered picture, or the first uploaded one for a brand new project.
+      // `${projects}.id` on purpose: Drizzle prints `${projects.id}` as a bare "id" here.
+      thumbKey: sql<string | null>`coalesce(
+        (select v.value ->> 'thumbKey' from ${jobs} j, jsonb_each(j.outputs_json) v
+          where j.project_id = ${projects}.id and v.value ->> 'thumbKey' is not null
+          order by j.created_at desc limit 1),
+        (select a.metadata_json ->> 'thumbKey' from ${mediaAssets} a
+          where a.project_id = ${projects}.id and a.metadata_json ->> 'thumbKey' is not null
+          order by a.created_at limit 1))`,
+    })
+    .from(projects)
+    .orderBy(desc(projects.updatedAt));
+  return c.json(
+    rows.map(
+      ({ thumbKey, updatedAt, ...row }): ProjectSummaryDTO => ({
+        ...row,
+        thumbUrl: thumbKey ? storage.url(thumbKey) : null,
+        updatedAt: updatedAt.toISOString(),
+      }),
+    ),
+  );
+});
+
+app.post('/projects', async (c) => {
+  const { name } = await body(c, createProjectSchema);
+  const [row] = await db.insert(projects).values({ name, graphJson: emptyGraph() }).returning();
+  return c.json(toProjectDTO(row!), 201);
+});
+
+app.get('/projects/:id', async (c) => c.json(toProjectDTO(await getProject(c))));
+
+app.patch('/projects/:id', async (c) => {
+  const { id } = await getProject(c);
+  const { name } = await body(c, renameProjectSchema);
+  const [row] = await db
+    .update(projects)
+    .set({ name, updatedAt: new Date() })
+    .where(eq(projects.id, id))
+    .returning();
+  return c.json(toProjectDTO(row!));
+});
+
+app.delete('/projects/:id', async (c) => {
+  const { id } = await getProject(c);
+  await cancelRuns({ projectId: id });
+  await db.delete(projects).where(eq(projects.id, id));
+  await storage.removePrefix(assetPrefix(id));
+  return c.body(null, 204);
+});
+
+/* ── Graph and runs ──────────────────────────────────────────────────────── */
+
+app.put('/projects/:id/graph', async (c) => {
+  const { id } = await getProject(c);
+  const { graph, viewport } = await body(c, saveGraphSchema);
+  // Resolve first: a graph that cannot be planned (a cycle) must not be stored either.
+  const states = await graphStates(id, graph).catch((error: Error) => {
+    throw new HTTPException(422, { message: error.message });
+  });
+  await db
+    .update(projects)
+    .set({ graphJson: graph, viewport, updatedAt: new Date() })
+    .where(eq(projects.id, id));
+  return c.json(signStates(states));
+});
+
+app.get('/projects/:id/state', async (c) => {
+  const project = await getProject(c);
+  return c.json(signStates(await graphStates(project.id, project.graphJson)));
+});
+
+app.post('/projects/:id/runs', async (c) => {
+  const project = await getProject(c);
+  const options = await body(c, startRunSchema);
+  const result = await startRun(project.id, project.graphJson, options);
+  return c.json({ ...result, nodes: signStates(result.nodes) }, result.runId ? 201 : 200);
+});
+
+app.delete('/projects/:id/runs', async (c) => {
+  const { id } = await getProject(c);
+  return c.json({ canceled: await cancelRuns({ projectId: id }) });
+});
+
+app.get('/projects/:id/jobs', async (c) => {
+  const { id } = await getProject(c);
+  const rows = await db
+    .select()
+    .from(jobs)
+    .where(eq(jobs.projectId, id))
+    .orderBy(desc(jobs.createdAt))
+    .limit(100);
+  return c.json(rows.map((row) => signJob(toJobDTO(row))));
+});
+
+app.get('/cache/:hash/:output/download', async (c) => {
+  const outputs = await findCached(c.req.param('hash'));
+  const artifact = outputs?.[c.req.param('output')];
+  if (!artifact || !isMediaArtifact(artifact)) throw notFound('Файл');
+  const extension = artifact.s3Key.slice(artifact.s3Key.lastIndexOf('.'));
+  const name = (c.req.query('name') || 'remppeg').replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim();
+  return c.redirect(storage.downloadUrl(artifact.s3Key, `${name}${extension}`));
+});
+
+/* ── Media library ───────────────────────────────────────────────────────── */
+
+app.get('/projects/:id/assets', async (c) => {
+  const { id } = await getProject(c);
+  const rows = await db
+    .select()
+    .from(mediaAssets)
+    .where(eq(mediaAssets.projectId, id))
+    .orderBy(desc(mediaAssets.createdAt));
+  return c.json(rows.map((row) => signAsset(toAssetDTO(row))));
+});
+
+/** Step 1: reserve a row and hand out a URL, so that bytes go from the browser to MinIO. */
+app.post('/projects/:id/assets', async (c) => {
+  const { id: projectId } = await getProject(c);
+  const { name, size } = await body(c, createAssetSchema);
+  const id = crypto.randomUUID();
+  const extension = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1]?.toLowerCase() ?? 'bin';
+  const s3Key = `${assetPrefix(projectId, id)}/source.${extension}`;
+  const [row] = await db
+    .insert(mediaAssets)
+    .values({ id, projectId, name, size, s3Key })
+    .returning();
+  return c.json({ asset: toAssetDTO(row!), uploadUrl: storage.uploadUrl(s3Key) }, 201);
+});
+
+/** Step 2: the upload is done, let a worker probe it. */
+app.post('/assets/:id/complete', async (c) => {
+  const id = uuidParam(c, 'Файл');
+  const [asset] = await db.select().from(mediaAssets).where(eq(mediaAssets.id, id));
+  if (!asset) throw notFound('Файл');
+  if (!(await storage.exists(asset.s3Key))) {
+    throw new HTTPException(409, { message: 'Файл ещё не загружен в хранилище' });
+  }
+  // A presigned PUT cannot limit the size, so the real one is checked here.
+  const size = await storage.size(asset.s3Key);
+  if (size > MAX_UPLOAD_BYTES) {
+    await storage.removePrefix(`${assetPrefix(asset.projectId, id)}/`);
+    await db.delete(mediaAssets).where(eq(mediaAssets.id, id));
+    throw new HTTPException(413, { message: 'Файл больше 5 ГБ' });
+  }
+  const [row] = await db
+    .update(mediaAssets)
+    .set({ status: 'processing', size })
+    .where(and(eq(mediaAssets.id, id), eq(mediaAssets.status, 'uploading')))
+    .returning();
+  if (row) {
+    await queue.add('asset.ingest', { assetId: id }, { jobId: `asset-${id}` });
+    await publishAsset(row);
+  }
+  return c.json(toAssetDTO(row ?? asset));
+});
+
+app.delete('/assets/:id', async (c) => {
+  const id = uuidParam(c, 'Файл');
+  const [row] = await db.delete(mediaAssets).where(eq(mediaAssets.id, id)).returning();
+  if (!row) throw notFound('Файл');
+  await storage.removePrefix(`${assetPrefix(row.projectId, id)}/`);
+  return c.body(null, 204);
+});

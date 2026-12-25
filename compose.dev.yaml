@@ -1,0 +1,9 @@
+# Used by `bun run dev:infra` only: lets the API and Vite, running outside Docker, reach the
+# infrastructure. `docker compose up -d` closes these ports again.
+services:
+  postgres:
+    ports: ["127.0.0.1:5433:5432"]
+  redis:
+    ports: ["127.0.0.1:6380:6379"]
+  minio:
+    ports: ["127.0.0.1:9100:9000", "127.0.0.1:9101:9001"]

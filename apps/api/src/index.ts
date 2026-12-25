@@ -1,0 +1,58 @@
+import { createRedis, EVENTS_PATTERN, reconcile } from '@remppeg/infra';
+import type { ProjectEvent } from '@remppeg/protocol';
+import { z } from 'zod';
+import { app } from './app.ts';
+import { signAsset, signJob } from './urls.ts';
+
+interface Socket {
+  projectId: string;
+}
+
+const server = Bun.serve<Socket>({
+  port: Number(process.env.PORT ?? 4000),
+  fetch(request, server) {
+    const url = new URL(request.url);
+    if (url.pathname !== '/ws') return app.fetch(request);
+    const projectId = url.searchParams.get('project');
+    if (!z.uuid().safeParse(projectId).success) return new Response('Bad project', { status: 400 });
+    if (server.upgrade(request, { data: { projectId: projectId! } })) return undefined;
+    return new Response('Expected a WebSocket', { status: 426 });
+  },
+  websocket: {
+    open(socket) {
+      socket.subscribe(socket.data.projectId);
+    },
+    message(socket, message) {
+      // Browsers cannot send protocol pings, so the client checks the link by itself.
+      if (message === 'ping') socket.send('pong');
+    },
+  },
+});
+
+/** Each API replica relays Redis events to the sockets it holds. */
+const subscriber = createRedis();
+subscriber.on('pmessage', (_pattern: string, _channel: string, payload: string) => {
+  const event = JSON.parse(payload) as ProjectEvent;
+  const signed: ProjectEvent =
+    event.type === 'job'
+      ? { ...event, job: signJob(event.job) }
+      : event.type === 'asset'
+        ? { ...event, asset: signAsset(event.asset) }
+        : event;
+  server.publish(event.projectId, JSON.stringify(signed));
+});
+await subscriber.psubscribe(EVENTS_PATTERN);
+
+const heal = () => reconcile().catch((error) => console.error('reconcile failed', error));
+void heal();
+const timer = setInterval(heal, 30_000);
+
+async function shutdown() {
+  clearInterval(timer);
+  await server.stop(true);
+  process.exit(0);
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+console.log(`API listening on :${server.port}`);

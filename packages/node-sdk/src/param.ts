@@ -1,0 +1,185 @@
+import { z } from 'zod';
+import type { MediaFile, MediaKind, ScalarKind } from './media.ts';
+
+export interface SelectOption<V extends string = string> {
+  readonly value: V;
+  readonly label: string;
+}
+
+/** Serializable description of the control the inspector renders. */
+export type ParamControl =
+  | {
+      type: 'number';
+      min: number | undefined;
+      max: number | undefined;
+      step: number;
+      unit: string | undefined;
+      slider: boolean;
+    }
+  | { type: 'boolean' }
+  | { type: 'select'; options: readonly SelectOption[] }
+  | { type: 'text'; multiline: boolean; placeholder: string | undefined }
+  | { type: 'color' }
+  | { type: 'timecode'; min: number; max: number | undefined }
+  | { type: 'asset'; accept: MediaKind };
+
+/**
+ * `S` is the value stored in the graph, `R` is what `processing()` sees.
+ * They only differ for assets: an id at rest, a downloaded file at run time.
+ */
+export interface ParamDef<S = any, R = S> {
+  readonly schema: z.ZodType<S>;
+  readonly label: string;
+  readonly description: string | undefined;
+  readonly default: S;
+  readonly control: ParamControl;
+  /** When set, the param also gets an input handle and an edge can drive its value. */
+  readonly connectable: ScalarKind | null;
+  /** Type-level only. */
+  readonly __runtime?: R;
+}
+
+interface BaseOptions<S> {
+  label: string;
+  default: S;
+  description?: string;
+}
+
+const num = (value: number) => String(Number(value.toFixed(4)));
+
+function boundedNumber(min: number | undefined, max: number | undefined, integer: boolean) {
+  let schema = z.number({ error: 'Нужно число' });
+  if (integer) schema = schema.int('Нужно целое число');
+  if (min !== undefined) schema = schema.min(min, `Не меньше ${num(min)}`);
+  if (max !== undefined) schema = schema.max(max, `Не больше ${num(max)}`);
+  return schema;
+}
+
+export const Param = {
+  number(
+    o: BaseOptions<number> & {
+      min?: number;
+      max?: number;
+      step?: number;
+      unit?: string;
+      integer?: boolean;
+      /** Defaults to true when both bounds are known. */
+      slider?: boolean;
+      connectable?: boolean;
+    },
+  ): ParamDef<number> {
+    return {
+      schema: boundedNumber(o.min, o.max, o.integer ?? false),
+      label: o.label,
+      description: o.description,
+      default: o.default,
+      connectable: o.connectable ? 'number' : null,
+      control: {
+        type: 'number',
+        min: o.min,
+        max: o.max,
+        step: o.step ?? (o.integer ? 1 : 0.1),
+        unit: o.unit,
+        slider: o.slider ?? (o.min !== undefined && o.max !== undefined),
+      },
+    };
+  },
+
+  boolean(o: BaseOptions<boolean>): ParamDef<boolean> {
+    return {
+      schema: z.boolean(),
+      label: o.label,
+      description: o.description,
+      default: o.default,
+      connectable: null,
+      control: { type: 'boolean' },
+    };
+  },
+
+  select<const V extends string>(
+    o: BaseOptions<NoInfer<V>> & { options: readonly SelectOption<V>[] },
+  ): ParamDef<V> {
+    const values = o.options.map((option) => option.value);
+    return {
+      schema: z.enum(values as unknown as [V, ...V[]]) as unknown as z.ZodType<V>,
+      label: o.label,
+      description: o.description,
+      default: o.default,
+      connectable: null,
+      control: { type: 'select', options: o.options },
+    };
+  },
+
+  text(
+    o: BaseOptions<string> & {
+      multiline?: boolean;
+      placeholder?: string;
+      maxLength?: number;
+      connectable?: boolean;
+    },
+  ): ParamDef<string> {
+    const max = o.maxLength ?? 2000;
+    return {
+      schema: z.string().max(max, `Не длиннее ${max} символов`),
+      label: o.label,
+      description: o.description,
+      default: o.default,
+      connectable: o.connectable ? 'string' : null,
+      control: { type: 'text', multiline: o.multiline ?? false, placeholder: o.placeholder },
+    };
+  },
+
+  color(o: BaseOptions<string>): ParamDef<string> {
+    return {
+      schema: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Цвет в формате #RRGGBB'),
+      label: o.label,
+      description: o.description,
+      default: o.default,
+      connectable: null,
+      control: { type: 'color' },
+    };
+  },
+
+  /** Seconds in the graph, `HH:MM:SS.mmm` in the inspector. */
+  timecode(
+    o: BaseOptions<number> & { min?: number; max?: number; connectable?: boolean },
+  ): ParamDef<number> {
+    const min = o.min ?? 0;
+    return {
+      schema: boundedNumber(min, o.max, false),
+      label: o.label,
+      description: o.description,
+      default: o.default,
+      connectable: o.connectable ? 'number' : null,
+      control: { type: 'timecode', min, max: o.max },
+    };
+  },
+
+  /** A file from the project's media library. */
+  asset<const K extends MediaKind>(o: {
+    label: string;
+    accept: K;
+    description?: string;
+  }): ParamDef<string | null, MediaFile<K>> {
+    return {
+      schema: z.uuid().nullable(),
+      label: o.label,
+      description: o.description,
+      default: null,
+      connectable: null,
+      control: { type: 'asset', accept: o.accept },
+    };
+  },
+} as const;
+
+export type ParamMap = Readonly<Record<string, ParamDef>>;
+
+/** Param values as `processing()` sees them. */
+export type ParamValues<P extends ParamMap> = {
+  readonly [N in keyof P]: P[N] extends ParamDef<any, infer R> ? R : never;
+};
+
+/** Param values as the graph stores them. */
+export type StoredParams<P extends ParamMap> = {
+  readonly [N in keyof P]: P[N] extends ParamDef<infer S, any> ? S : never;
+};

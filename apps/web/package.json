@@ -1,0 +1,39 @@
+{
+  "name": "@remppeg/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --bun vite",
+    "build": "bun --bun vite build",
+    "start": "bun server.ts",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@fontsource-variable/roboto-flex": "^6.0.0",
+    "@fontsource-variable/roboto-mono": "^6.0.0",
+    "@iconify/react": "^6.0.5",
+    "@remppeg/node-sdk": "workspace:*",
+    "@remppeg/nodes": "workspace:*",
+    "@remppeg/protocol": "workspace:*",
+    "@xyflow/react": "^13.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@babel/core": "^8.1.9",
+    "@iconify-json/material-symbols": "^1.2.103",
+    "@iconify/utils": "^3.0.0",
+    "@rolldown/plugin-babel": "^0.3.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/bun": "catalog:",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "babel-plugin-react-compiler": "^1.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "catalog:",
+    "vite": "^8.4.6"
+  }
+}

@@ -1,0 +1,151 @@
+import { z } from 'zod';
+import type { FFmpegCommand } from './ffmpeg.ts';
+import type { MediaInfo } from './media.ts';
+import type { InputValues, OutputValues, PortMap } from './port.ts';
+import type { ParamMap, ParamValues, StoredParams } from './param.ts';
+
+export const NODE_CATEGORIES = {
+  source: { label: 'Источники', icon: 'material-symbols:input-rounded' },
+  editing: { label: 'Монтаж', icon: 'material-symbols:content-cut-rounded' },
+  transform: { label: 'Трансформация', icon: 'material-symbols:transform-rounded' },
+  color: { label: 'Цвет и эффекты', icon: 'material-symbols:palette-outline-rounded' },
+  composite: { label: 'Композитинг', icon: 'material-symbols:layers-outline-rounded' },
+  audio: { label: 'Звук', icon: 'material-symbols:graphic-eq-rounded' },
+  adapter: { label: 'Адаптеры', icon: 'material-symbols:sync-alt-rounded' },
+  value: { label: 'Значения', icon: 'material-symbols:data-object-rounded' },
+  output: { label: 'Экспорт', icon: 'material-symbols:movie-outline-rounded' },
+} as const;
+export type NodeCategory = keyof typeof NODE_CATEGORIES;
+
+export interface NodeMeta {
+  title: string;
+  category: NodeCategory;
+  /** Iconify name; the web build fails if the icon does not exist. */
+  icon: `material-symbols:${string}`;
+  description: string;
+}
+
+/** Everything a node may touch while it runs. Implemented by the worker. */
+export interface ProcessingContext {
+  /** Aborted when the user cancels the run. ffmpeg()/ffprobe() already honour it. */
+  readonly signal: AbortSignal;
+  ffmpeg(): FFmpegCommand;
+  ffprobe(path: string): Promise<MediaInfo>;
+  /** Reserves a unique path inside the job directory, removed when the job ends. */
+  tempFile(extension: string): string;
+  /** Writes a text file into the job directory: filter textfiles, concat lists. */
+  writeText(extension: string, content: string): Promise<string>;
+  /** 0–100. ffmpeg() reports by itself; call this only for non-ffmpeg work. */
+  reportProgress(percent: number): void;
+}
+
+export interface NodeSpec<
+  Id extends string,
+  I extends PortMap,
+  O extends PortMap,
+  P extends ParamMap,
+> {
+  id: Id;
+  /** Bump when `processing()` changes its result: it is part of the cache key. */
+  version?: number;
+  /**
+   * `worker` (default) goes through the queue. `inline` nodes never touch ffmpeg and are
+   * evaluated by the API while planning; returning an input's path forwards that file as is.
+   */
+  runtime?: 'worker' | 'inline';
+  meta: NodeMeta;
+  inputs: I;
+  outputs: O;
+  params: P;
+  /** Cross-field rules that single-param schemas cannot express. Return an error or null. */
+  validate?(params: StoredParams<NoInfer<P>>): string | null;
+  processing(args: {
+    inputs: InputValues<NoInfer<I>>;
+    params: ParamValues<NoInfer<P>>;
+    ctx: ProcessingContext;
+  }): Promise<OutputValues<NoInfer<O>>> | OutputValues<NoInfer<O>>;
+}
+
+export interface NodeDefinition<
+  Id extends string = string,
+  I extends PortMap = PortMap,
+  O extends PortMap = PortMap,
+  P extends ParamMap = ParamMap,
+> {
+  readonly id: Id;
+  readonly version: number;
+  readonly runtime: 'worker' | 'inline';
+  readonly meta: NodeMeta;
+  readonly inputs: I;
+  readonly outputs: O;
+  readonly params: P;
+  readonly inputsSchema: z.ZodType<InputValues<I>>;
+  readonly outputsSchema: z.ZodType<OutputValues<O>>;
+  /** Fills defaults, so a partial object from an older graph still parses. */
+  readonly paramsSchema: z.ZodType<StoredParams<P>>;
+  readonly defaults: StoredParams<P>;
+  validate(params: StoredParams<P>): string | null;
+  processing(args: {
+    inputs: InputValues<I>;
+    params: ParamValues<P>;
+    ctx: ProcessingContext;
+  }): Promise<OutputValues<O>>;
+}
+
+/** A definition whose generics are erased: what registries, the planner and the UI work with. */
+export interface AnyNodeDefinition extends Omit<
+  NodeDefinition,
+  'inputsSchema' | 'outputsSchema' | 'paramsSchema' | 'defaults' | 'validate' | 'processing'
+> {
+  readonly inputsSchema: z.ZodType<any>;
+  readonly outputsSchema: z.ZodType<any>;
+  readonly paramsSchema: z.ZodType<any>;
+  readonly defaults: Readonly<Record<string, unknown>>;
+  validate(params: any): string | null;
+  processing(args: { inputs: any; params: any; ctx: ProcessingContext }): Promise<any>;
+}
+
+const mapValues = <T, R>(source: Readonly<Record<string, T>>, fn: (value: T) => R) =>
+  Object.fromEntries(Object.entries(source).map(([key, value]) => [key, fn(value)]));
+
+const ID_PATTERN = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
+
+export function defineNode<
+  const Id extends string,
+  const I extends PortMap,
+  const O extends PortMap,
+  const P extends ParamMap,
+>(spec: NodeSpec<Id, I, O, P>): NodeDefinition<Id, I, O, P> {
+  if (!ID_PATTERN.test(spec.id)) {
+    throw new Error(`defineNode: id "${spec.id}" must look like "video.trim"`);
+  }
+  for (const [name, param] of Object.entries(spec.params)) {
+    const parsed = param.schema.safeParse(param.default);
+    if (!parsed.success) {
+      throw new Error(`defineNode(${spec.id}): default of param "${name}" fails its own schema`);
+    }
+  }
+
+  return {
+    id: spec.id,
+    version: spec.version ?? 1,
+    runtime: spec.runtime ?? 'worker',
+    meta: spec.meta,
+    inputs: spec.inputs,
+    outputs: spec.outputs,
+    params: spec.params,
+    inputsSchema: z.object(mapValues(spec.inputs, (p) => p.schema)) as never,
+    outputsSchema: z.object(mapValues(spec.outputs, (p) => p.outputSchema)) as never,
+    paramsSchema: z.object(
+      mapValues(spec.params, (p) => p.schema.default(p.default)),
+    ) as never,
+    defaults: mapValues(spec.params, (p) => p.default) as StoredParams<P>,
+    validate: (params) => spec.validate?.(params) ?? null,
+    processing: async (args) => spec.processing(args),
+  };
+}
+
+/** An expected failure whose message is written for the user, not for the logs. */
+export class NodeError extends Error {
+  override readonly name = 'NodeError';
+}

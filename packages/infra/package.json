@@ -1,0 +1,30 @@
+{
+  "name": "@remppeg/infra",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "generate": "drizzle-kit generate",
+    "migrate": "bun src/migrate.ts",
+    "studio": "drizzle-kit studio --host 0.0.0.0 --port 4983"
+  },
+  "dependencies": {
+    "@remppeg/node-sdk": "workspace:*",
+    "@remppeg/nodes": "workspace:*",
+    "@remppeg/protocol": "workspace:*",
+    "bullmq": "^6.9.2",
+    "drizzle-orm": "catalog:",
+    "ioredis": "^6.2.0",
+    "postgres": "^4.3.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/bun": "catalog:",
+    "typescript": "catalog:",
+    "drizzle-kit": "^0.31.11"
+  }
+}
