@@ -21,6 +21,8 @@ export interface PortDef<
   readonly accepts: readonly A[];
   readonly label: string;
   readonly optional: O;
+  /** Part of `Port.sequence()`: optional ones stay hidden until the port before them is linked. */
+  readonly sequence: boolean;
   readonly description: string | undefined;
   /** Validates the runtime value of an input port. */
   readonly schema: z.ZodType;
@@ -62,11 +64,39 @@ const port =
       accepts,
       label: options.label,
       optional: (options.optional ?? false) as OptionalOf<T>,
+      sequence: false,
       description: options.description,
       schema: options.optional ? base.optional() : base,
       outputSchema: kind === 'number' ? z.number() : z.string().min(kind === 'string' ? 0 : 1),
     };
   };
+
+const SEQUENCE = [
+  'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
+  'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+] as const;
+type SequenceName = (typeof SEQUENCE)[number];
+type FirstTwo = 'a' | 'b';
+
+export type SequencePorts<K extends PortKind> = {
+  readonly [N in SequenceName]: PortDef<K, K, N extends FirstTwo ? false : true>;
+};
+
+/**
+ * Inputs A to Z for nodes that take any number of files in order. The first two are required,
+ * the rest appear on the canvas one by one as links are added. Read them with `inSequence()`.
+ */
+function sequence<K extends PortKind>(kind: K, options: { label: string }): SequencePorts<K> {
+  const ports = SEQUENCE.map((name, i) => {
+    const label = `${options.label} ${name.toUpperCase()}`;
+    return [name, { ...port(kind)({ label, optional: i >= 2 }), sequence: true }];
+  });
+  return Object.fromEntries(ports) as SequencePorts<K>;
+}
+
+/** The linked inputs of `Port.sequence()` from A to Z, without the gaps. */
+export const inSequence = <T>(inputs: { readonly [N in SequenceName]?: T | undefined }): T[] =>
+  SEQUENCE.map((name) => inputs[name]).filter((value) => value !== undefined) as T[];
 
 export const Port = {
   video: port('video'),
@@ -74,6 +104,7 @@ export const Port = {
   image: port('image'),
   number: port('number'),
   string: port('string'),
+  sequence,
 } as const;
 
 export type PortMap = Readonly<Record<string, PortDef>>;

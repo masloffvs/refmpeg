@@ -1,4 +1,4 @@
-import { isMediaKind, sourcePorts, targetPorts, type PortKind } from '@remppeg/node-sdk';
+import { isMediaKind, sourcePorts, targetPorts, visiblePorts, type PortKind } from '@remppeg/node-sdk';
 import { registry } from '@remppeg/nodes';
 import type { NodeStateDTO, OutputsDTO } from '@remppeg/protocol';
 import { Handle, Position, useConnection, type NodeProps } from '@xyflow/react';
@@ -29,7 +29,7 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
   const upload = useEditor((s) => s.uploads[assetId]);
 
   const outputs = sourcePorts(definition);
-  const inputs = targetPorts(definition);
+  const inputs = visiblePorts(targetPorts(definition), links);
   const main = outputs[0]?.kind ?? 'video';
   const isValue = definition.meta.category === 'value' || !isMediaKind(main);
   const isSource = definition.meta.category === 'source';

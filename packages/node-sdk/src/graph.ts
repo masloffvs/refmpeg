@@ -41,6 +41,7 @@ export interface TargetPort {
   kind: PortKind;
   accepts: readonly PortKind[];
   optional: boolean;
+  sequence: boolean;
 }
 export interface SourcePort {
   handle: string;
@@ -59,6 +60,7 @@ export function targetPorts(definition: AnyNodeDefinition): TargetPort[] {
     kind: port.kind,
     accepts: port.accepts,
     optional: port.optional,
+    sequence: port.sequence,
   }));
   for (const [name, param] of Object.entries(definition.params)) {
     if (!param.connectable) continue;
@@ -70,9 +72,16 @@ export function targetPorts(definition: AnyNodeDefinition): TargetPort[] {
       kind: param.connectable,
       accepts: [param.connectable],
       optional: true,
+      sequence: false,
     });
   }
   return ports;
+}
+
+/** What the canvas shows: a sequence ends with one free port after the last linked one. */
+export function visiblePorts(ports: readonly TargetPort[], linked: readonly string[]): TargetPort[] {
+  const last = ports.findLastIndex((port) => port.sequence && linked.includes(port.handle));
+  return ports.filter((port, i) => !port.sequence || !port.optional || i <= last + 1);
 }
 
 export const sourcePorts = (definition: AnyNodeDefinition): SourcePort[] =>

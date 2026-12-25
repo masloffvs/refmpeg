@@ -31,14 +31,19 @@ const center = async (target: Locator) => {
   const box = (await target.boundingBox())!;
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 };
-/** Pulls a link out of a port, drops it on empty canvas and picks a node from the menu. */
-async function extend(page: Page, from: string, search: string): Promise<void> {
+/** Pulls a link out of the output of a node and lets go of it at `to`. */
+async function pull(page: Page, from: string, to: { x: number; y: number }): Promise<void> {
   const start = await center(node(from).locator('.react-flow__handle.source').first());
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(start.x + 60, start.y, { steps: 5 });
-  await page.mouse.move(start.x + 120, start.y - 120, { steps: 5 });
+  await page.mouse.move(to.x, to.y, { steps: 5 });
   await page.mouse.up();
+}
+/** Pulls a link out of a port, drops it on empty canvas and picks a node from the menu. */
+async function extend(page: Page, from: string, search: string, down = -120): Promise<void> {
+  const start = await center(node(from).locator('.react-flow__handle.source').first());
+  await pull(page, from, { x: start.x + 120, y: start.y + down });
   await page.getByLabel('Найти ноду').fill(search);
   await page.keyboard.press('Enter');
 }
@@ -82,6 +87,18 @@ try {
     await node('Color Grade').getByText('Готово').waitFor();
     await page.locator('.react-flow__edge').waitFor({ state: 'attached' });
     await page.waitForFunction(() => [...document.images].every((image) => image.complete && image.naturalWidth > 0));
+  });
+  await step('a sequence grows a new input for every clip dropped on it', async () => {
+    await extend(page, 'Video', 'Video Sequence', 180);
+    const sequence = node('Video Sequence');
+    await sequence.getByText('Clip B', { exact: true }).waitFor();
+    for (const next of ['Clip C', 'Clip D']) {
+      if (await sequence.getByText(next, { exact: true }).count()) throw new Error(`${next} is there too early`);
+      await pull(page, 'Video', await center(sequence.getByRole('heading')));
+      await sequence.getByText(next, { exact: true }).waitFor();
+    }
+    await page.waitForFunction(() => document.querySelectorAll('.react-flow__edge').length === 4);
+    await saved();
   });
   await page.screenshot({ path: 'ui.png' });
   await step('the project is deleted from the list', async () => {

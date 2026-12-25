@@ -1,4 +1,5 @@
-import { defineNode, Param, Port } from '@remppeg/node-sdk';
+import { defineNode, inSequence, Param, Port } from '@remppeg/node-sdk';
+import { audioChain } from '../filters.ts';
 
 const STEREO = 'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
 
@@ -55,6 +56,32 @@ export const LoudnessNode = defineNode({
       .ffmpeg()
       .input(inputs.audio.path)
       .audioFilter(`loudnorm=I=${params.target}:TP=-1.5:LRA=11`, 'aresample=48000')
+      .output(outPath)
+      .run();
+    return { audio: outPath };
+  },
+});
+
+export const AudioSequenceNode = defineNode({
+  id: 'audio.sequence',
+  meta: {
+    title: 'Audio Sequence',
+    category: 'audio',
+    icon: 'material-symbols:queue-music-rounded',
+    description: 'Склеивает аудио последовательно, одно за другим, в одну дорожку',
+  },
+  inputs: Port.sequence('audio', { label: 'Track' }),
+  outputs: { audio: Port.audio({ label: 'Joined' }) },
+  params: {},
+  async processing({ inputs, ctx }) {
+    const tracks = inSequence(inputs);
+    const outPath = ctx.tempFile('.flac');
+    const command = ctx.ffmpeg();
+    tracks.forEach((track, i) => command.input(track.path).complexFilter(audioChain(track, i, `a${i}`)));
+    await command
+      .complexFilter(`${tracks.map((_, i) => `[a${i}]`).join('')}concat=n=${tracks.length}:v=0:a=1[a]`)
+      .map('[a]')
+      .expectDuration(tracks.reduce((sum, track) => sum + (track.info.duration ?? 0), 0))
       .output(outPath)
       .run();
     return { audio: outPath };

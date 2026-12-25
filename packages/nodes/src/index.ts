@@ -32,6 +32,7 @@ export const registry = createRegistry([
   composite.TextNode,
   composite.ChromaKeyNode,
   audio.AttachAudioNode,
+  audio.AudioSequenceNode,
   audio.MixNode,
   audio.VolumeNode,
   audio.LoudnessNode,

@@ -144,6 +144,8 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['trim', 'video.trim', { start: 1, end: 3 }, src],
     ['copy', 'video.trim', { start: 0, end: 2, accurate: false }, src],
     ['concat', 'video.concat', {}, { 'in:a': 'src.video', 'in:b': 'mute.video', 'in:c': 'trim.video' }],
+    ['reel', 'video.concat', { fit: 'cover' }, { 'in:a': 'trim.video', 'in:b': 'copy.video', 'in:c': 'mute.video', 'in:d': 'trim.video', 'in:f': 'src.video' }],
+    ['playlist', 'audio.sequence', {}, { 'in:a': 'tone.audio', 'in:b': 'audio.audio', 'in:c': 'tone.audio', 'in:d': 'volume.audio', 'in:e': 'audio.audio' }],
     ['xfade', 'video.crossfade', { duration: 0.5 }, { 'in:a': 'trim.video', 'in:b': 'mute.video' }],
     ['speed', 'video.speed', {}, { ...src, 'param:factor': 'two.value' }],
     ['slow', 'video.speed', {}, { ...src, 'param:factor': 'half.value' }],
@@ -193,6 +195,8 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     check(`nodes: ${id} is ${w}×${h}`, out(id)?.width === w && out(id)?.height === h, out(id));
   length('trim', 2);
   length('concat', 4 + 3 + 2);
+  length('reel', 2 + 2 + 3 + 2 + 4);
+  length('playlist', 3 + 4 + 3 + 4 + 4, 'audio');
   length('xfade', 2 + 3 - 0.5);
   length('speed', 2);
   length('slow', 8);
