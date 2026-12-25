@@ -19,7 +19,7 @@
     "up": "docker compose up -d --build",
     "down": "docker compose down",
     "logs": "docker compose logs -f gateway api worker",
-    "deploy": "ssh $DEPLOY_HOST bash -s < deploy/install.sh",
+    "deploy": "bun scripts/deploy.ts",
     "studio": "docker compose --profile tools up -d studio",
     "dev:infra": "docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait postgres redis minio worker",
     "dev:api": "bun --watch --env-file=apps/api/.env.dev apps/api/src/index.ts",
