@@ -78,7 +78,7 @@ services:
       FFMPEG_THREADS: ${FFMPEG_THREADS:-4}
     volumes: [keystore:/keystore:ro]
     depends_on: *backend-deps
-    networks: [default, render]
+    networks: [default, render, ml]
     init: true
     stop_grace_period: 60s
     deploy:
@@ -113,6 +113,32 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
+
+  # ── №5 Google ML ───────────────────────────────────────────────────────────
+  # MediaPipe and Whisper, with the models inside the image. Its network leads nowhere, so nothing
+  # about what is processed can leave the server, and only the workers can ask it for anything.
+  ml:
+    build: { context: ml }
+    environment:
+      # Processor threads for speech recognition; tasks themselves go one by one.
+      ML_THREADS: ${ML_THREADS:-4}
+    networks: [ml]
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits:
+          memory: ${ML_MEMORY:-2048m}
+          pids: 512
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3400/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
       start_interval: 1s
     restart: unless-stopped
 
@@ -204,3 +230,5 @@ volumes:
 networks:
   default:
   render:
+  ml:
+    internal: true

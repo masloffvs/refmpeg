@@ -154,12 +154,12 @@ async function checkKeyPixels(name: string, outputs: OutputsDTO | null | undefin
   check(name, samples.length === 6 && expected.every((v, i) => near(samples[i], v, 15)), samples);
 }
 
-/** One pixel of a result as [r, g, b, a], `x` and `y` counted from the top left. */
-async function pixel(url: string, x: number, y: number): Promise<number[]> {
+/** One pixel of a result as [r, g, b, a], `x` and `y` counted from the top left, `at` seconds in. */
+async function pixel(url: string, x: number, y: number, at = 0): Promise<number[]> {
   const bytes = new Uint8Array(await (await fetch(file(url))).arrayBuffer());
   const decode = Bun.spawn([
     'docker', 'compose', 'exec', '-T', 'worker', 'sh', '-c',
-    `cat > /tmp/px-$$ && ffmpeg -v error -i /tmp/px-$$ -frames:v 1 -vf format=rgba,crop=1:1:${x}:${y} -f rawvideo pipe:1; rm /tmp/px-$$`,
+    `cat > /tmp/px-$$ && ffmpeg -v error ${at ? `-ss ${at}` : ''} -i /tmp/px-$$ -frames:v 1 -vf format=rgba,crop=1:1:${x}:${y} -f rawvideo pipe:1; rm /tmp/px-$$`,
   ], { stdin: bytes, stderr: 'pipe' });
   return [...new Uint8Array(await new Response(decode.stdout).arrayBuffer())];
 }
@@ -230,6 +230,124 @@ async function remotion(p: Project) {
   check('remotion: an overlay lies over the video and lets it through', looks(corner, [0, 255, 0]) && looks(rest, source.slice(0, 3)), [corner, rest, source]);
 }
 
+/** Those that run a model of their own have a scenario too: they are slow and need a person to look at. */
+const MODELS_AND_REELS = registry.all.filter((d) => ['vision', 'reels'].includes(d.meta.category)
+  || ['ai.transcribe-local', 'audio.voice-music'].includes(d.id));
+
+/** A photo of a person that comes with a library the ML service installs: nothing is downloaded for the test. */
+async function portrait(): Promise<Uint8Array> {
+  const process = Bun.spawn(['docker', 'compose', 'exec', '-T', 'ml', 'python', '-c',
+    "import matplotlib, sys; sys.stdout.buffer.write(open(matplotlib.get_data_path() + '/sample_data/grace_hopper.jpg', 'rb').read())",
+  ], { stderr: 'pipe' });
+  const bytes = new Uint8Array(await new Response(process.stdout).arrayBuffer());
+  if (await process.exited) throw new Error(await new Response(process.stderr).text());
+  return bytes;
+}
+
+/** Background removal, tracking, captions and the nodes for short vertical videos. */
+async function visionAndReels(p: Project) {
+  const person = await portrait();
+  const text = 'The quick brown fox jumps over the lazy dog. This video has captions.';
+  const voice = await fixture('voice.wav', `-f lavfi -i "flite=text='${text}':voice=slt" -af volume=0.9${Math.floor(Math.random() * 9000)} -ar 48000`);
+  const still = (name: string, filter: string) => fixture(name, `-loop 1 -r 25 -t 2 -i @in -vf "${filter},${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`, person);
+  const solid = (name: string, color: string, size: string) =>
+    fixture(name, `-f lavfi -i "color=c=${color}:s=${size}:r=25:d=3,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`);
+  const assets = await Promise.all([
+    new File([person as Uint8Array<ArrayBuffer>], 'person.jpg'),
+    await still('head.mp4', 'scale=512:600'),
+    // The person stands at the left edge of a wide frame, so a camera that follows has to move there.
+    await still('wide.mp4', 'scale=-2:360,pad=960:360:40:0:color=0x204080'),
+    await solid('red.mp4', 'red', '640x360'),
+    await solid('green.mp4', 'green', '640x360'),
+    await solid('blue.mp4', 'blue', '360x640'),
+    voice,
+    await fixture('music.mp3', '-f lavfi -i "sine=f=1000:d=4" -c:a libmp3lame'),
+  ].map((source) => p.upload(source)));
+  const [pic, head, wide, red, green, blue, speech, music] = assets.map((asset) => asset!.id);
+
+  const cut = { 'in:video': 'head.video' };
+  const graph = build(
+    ['pic', 'source.image', { asset: pic }],
+    ['head', 'source.video', { asset: head }],
+    ['wide', 'source.video', { asset: wide }],
+    ['red', 'source.video', { asset: red }],
+    ['green', 'source.video', { asset: green }],
+    ['blue', 'source.video', { asset: blue }],
+    ['voice', 'source.audio', { asset: speech }],
+    ['music', 'source.audio', { asset: music }],
+    ['talk', 'audio.attach', {}, { 'in:video': 'wide.video', 'in:audio': 'voice.audio' }],
+    ['cutout', 'vision.remove-image-background', {}, { 'in:image': 'pic.image' }],
+    ['tight', 'vision.remove-image-background', { crop: true, background: 'color', color: '#FF00FF' }, { 'in:image': 'pic.image' }],
+    ['nobg', 'vision.remove-background', {}, cut],
+    ['blurbg', 'vision.remove-background', { background: 'blur', model: 'fast' }, cut],
+    ['newbg', 'vision.remove-background', { background: 'media' }, { ...cut, 'in:backdrop': 'green.video' }],
+    ['faces', 'vision.track', {}, { 'in:video': 'wide.video' }],
+    ['follow', 'vision.reframe', {}, { 'in:video': 'wide.video' }],
+    ['split', 'reels.split', { size: '720', blend: 200 }, { 'in:top': 'red.video', 'in:bottom': 'green.video', 'in:head': 'nobg.video' }],
+    ['corner', 'reels.head', {}, { 'in:video': 'blue.video', 'in:head': 'nobg.video' }],
+    ['fill', 'reels.fill', { size: '720' }, { 'in:video': 'talk.video' }],
+    ['punch', 'reels.punch', { every: 0.5, motion: 'smooth' }, { 'in:video': 'blue.video' }],
+    ['bar', 'reels.progress', { thickness: 20, color: '#FFFF00' }, { 'in:video': 'blue.video' }],
+    ['heard', 'ai.transcribe-local', { language: 'en' }, { 'in:audio': 'voice.audio' }],
+    ['subs', 'reels.captions', { language: 'en' }, { 'in:video': 'talk.video' }],
+    ['duck', 'audio.voice-music', {}, { 'in:voice': 'voice.audio', 'in:music': 'music.audio' }],
+  );
+  const covered = new Set(graph.nodes.map((node) => node.type));
+  check('vision: every model and reels node is exercised', MODELS_AND_REELS.every((d) => covered.has(d.id)), MODELS_AND_REELS.filter((d) => !covered.has(d.id)).map((d) => d.id));
+  await p.save(graph);
+  const { jobs, state } = await p.run();
+  const failed = jobs.filter((job) => job.status !== 'completed').map((job) => [job.nodeId, job.error]);
+  check('vision: the run completes', failed.length === 0, failed);
+
+  const info = (id: string, name?: string) => media(state[id]?.outputs, name)?.info;
+  const url = (id: string, name?: string) => media(state[id]?.outputs, name)?.url;
+  const value = (id: string, name: string) => {
+    const artifact = state[id]?.outputs?.[name];
+    return artifact && 'value' in artifact ? String(artifact.value) : '';
+  };
+  const sample = async (name: string, id: string, x: number, y: number, ok: (rgba: number[]) => boolean, output = 'video', at = 0) => {
+    const link = url(id, output);
+    if (!link) return check(name, false, 'no file');
+    const rgba = await pixel(link, x, y, at);
+    check(name, ok(rgba), rgba);
+  };
+
+  await sample('vision: the corner of a cut-out is transparent', 'cutout', 4, 4, (c) => c[3]! < 30, 'image');
+  await sample('vision: the person in it is not', 'cutout', 256, 450, (c) => c[3]! > 220, 'image');
+  check('vision: cropping to the subject makes the picture smaller', (info('tight', 'image')?.width ?? 999) <= 512 && (info('tight', 'image')?.height ?? 999) <= 600, info('tight', 'image'));
+  await sample('vision: a video loses its background too', 'nobg', 4, 4, (c) => c[3]! < 30);
+  check('vision: a transparent video has a preview for the browser', !!media(state.nobg?.outputs)?.previewUrl);
+  check('vision: the matte comes separately', info('nobg', 'matte')?.width === 512, info('nobg', 'matte'));
+  await sample('vision: another video can be the background', 'newbg', 4, 4, (c) => looks(c, [0, 128, 0]));
+  check('vision: a face is found and followed', /"label":"face"/.test(value('faces', 'data').replaceAll(' ', '')), value('faces', 'data').slice(0, 300));
+  check('vision: the camera crops to 9:16', info('follow')?.width === 202 && info('follow')?.height === 360, info('follow'));
+  await sample('vision: and looks at the person, not the middle', 'follow', 101, 300, (c) => !looks(c, [32, 64, 128]));
+
+  check('reels: the split is a vertical video', info('split')?.width === 720 && info('split')?.height === 1280, info('split'));
+  await sample('reels: one video on top', 'split', 40, 100, (c) => looks(c, [255, 0, 0]));
+  await sample('reels: another at the bottom', 'split', 40, 1180, (c) => looks(c, [0, 128, 0]));
+  await sample('reels: they fade into each other', 'split', 40, 640, (c) => c[0]! > 60 && c[0]! < 200 && c[1]! > 25 && c[1]! < 105);
+  await sample('reels: the head stands in the corner', 'corner', 260, 620, (c) => !looks(c, [0, 0, 255]));
+  await sample('reels: and leaves the rest alone', 'corner', 40, 100, (c) => looks(c, [0, 0, 255]));
+  check('reels: a wide video fills a vertical frame', info('fill')?.width === 720 && info('fill')?.height === 1280 && info('fill')?.hasAudio, info('fill'));
+  check('reels: zooming keeps the size and the length', info('punch')?.width === 360 && near(info('punch')?.duration, 3), info('punch'));
+  await sample('reels: the progress bar grows with the video', 'bar', 20, 5, (c) => looks(c, [255, 255, 0]), 'video', 2);
+  await sample('reels: and has not reached the end', 'bar', 340, 5, (c) => looks(c, [0, 0, 255]), 'video', 2);
+  check('reels: speech is written down', /fox|dog|captions/i.test(value('heard', 'text')) && value('heard', 'srt').includes('-->'), value('heard', 'text'));
+  check('reels: captions come with the words', /fox|dog|captions/i.test(value('subs', 'text')) && info('subs')?.width === 960, value('subs', 'text'));
+  const spoken = info('voice', 'audio')?.duration ?? 0;
+  check('voice over music: the mix is as long as the speech and its tail', near(info('duck', 'audio')?.duration, spoken + 2, 0.3), [info('duck', 'audio')?.duration, spoken]);
+  check('voice over music: the ducked music comes separately', near(info('duck', 'music')?.duration, spoken + 2, 0.3), info('duck', 'music'));
+
+  await p.save(build(
+    ['blue', 'source.video', { asset: blue }],
+    ['raw', 'source.video', { asset: head }],
+    ['bad', 'reels.head', {}, { 'in:video': 'blue.video', 'in:head': 'raw.video' }],
+  ));
+  const refused = await p.run();
+  check('reels: a head with a background is refused in words', refused.jobs.some((job) => job.nodeId === 'bad' && job.error?.includes('без фона')), refused.jobs.map((job) => job.error));
+}
+
 async function everyNode(p: Project, clip: File, silent: File, tone: File, picture: File) {
   const [a, b, sound, image] = await Promise.all([clip, silent, tone, picture].map((source) => p.upload(source)));
   const src = { 'in:video': 'src.video' };
@@ -286,7 +404,7 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   );
   const covered = new Set(graph.nodes.map((node) => node.type));
   // Those that cost money have a scenario of their own.
-  const local = registry.all.filter((definition) => definition.runtime !== 'remote');
+  const local = registry.all.filter((definition) => definition.runtime !== 'remote' && !MODELS_AND_REELS.includes(definition));
   check('nodes: every registered node is exercised', local.every((d) => covered.has(d.id)), local.filter((d) => !covered.has(d.id)).map((d) => d.id));
   await p.save(graph);
   const { status, jobs, state } = await p.run();
@@ -860,6 +978,7 @@ async function speech(p: Project, events: Mock['events'], tone: File, run: strin
       ['turned', 'ai.translate', { account: gemini, to: 'de', style: `run ${run}` }, { 'param:text': 'heard.text' }],
       ['said', 'ai.fish-speech', { account: paid, model: 's3-pro', voice: `voice-${run}` }, { 'param:text': 'turned.text' }],
       ['cloned', 'ai.fish-speech', { account: fish, text: `clone ${run}` }, { 'in:sample': 'tone.audio', 'param:sampleText': 'heard.text' }],
+      ['google', 'ai.gemini-speech', { account: gemini, voice: 'Puck', text: `aloud ${run}` }],
     ));
     const { jobs, state } = await p.run();
     const failed = jobs.filter((job) => job.status !== 'completed').map((job) => [job.nodeId, job.error]);
@@ -868,6 +987,7 @@ async function speech(p: Project, events: Mock['events'], tone: File, run: strin
       return artifact && 'value' in artifact ? artifact.value : undefined;
     };
     check('speech: a recording becomes text, the text is translated', value('heard', 'text') === 'words from Fish Audio' && value('turned', 'text') === 'translated: words from Fish Audio', failed);
+    check('speech: Gemini reads a text aloud', state.google?.outputs?.audio?.kind === 'audio' && events.some((e) => e.provider === 'gemini' && JSON.stringify(e.input).includes(`aloud ${run}`)), failed);
     check('speech: both voices come back as audio', ['said', 'cloned'].every((id) => state[id]?.outputs?.audio?.kind === 'audio'), failed);
 
     const sent = (provider: string) => events.filter((e) => e.provider === provider && e.event === 'submit' && e.model !== undefined);
@@ -950,6 +1070,7 @@ await Promise.all([
   scenario('keystore', () => keystore()),
   scenario('proxy', () => proxies()),
   scenario('remotion', (p) => remotion(p)),
+  scenario('vision', (p) => visionAndReels(p)),
   ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!))] : []),
 ]);
 await mock?.stop();

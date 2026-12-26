@@ -223,7 +223,8 @@ async function route(request, response) {
       return void (await pipeline(createReadStream(file), response));
     }
     if (!part && request.method === 'GET') {
-      return send(200, { state: job.state, progress: job.progress, error: job.error ?? null });
+      const outputs = job.state === 'done' ? Object.keys(job.files) : [];
+      return send(200, { state: job.state, progress: job.progress, error: job.error ?? null, outputs });
     }
     if (!part && request.method === 'DELETE') {
       job.cancel();

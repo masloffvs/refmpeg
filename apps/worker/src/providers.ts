@@ -187,6 +187,9 @@ export async function runGemini(call: ModelCall, input: Record<string, unknown>,
     images: content
       .filter((part) => part?.type === 'image' && typeof part.data === 'string')
       .map((part) => `data:${part.mime_type ?? 'image/png'};base64,${part.data}`),
+    audio: content
+      .filter((part) => part?.type === 'audio' && typeof part.data === 'string')
+      .map((part) => `data:${part.mime_type ?? 'audio/wav'};base64,${part.data}`),
     text: content.filter((part) => part?.type === 'text').map((part) => part.text).join('\n').trim(),
   };
 }

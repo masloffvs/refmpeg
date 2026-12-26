@@ -17,6 +17,8 @@ const schema = z.object({
   PROVIDERS_URL: z.url().or(z.literal('')).default(''),
   /** The service that renders Remotion projects. */
   RENDERER_URL: z.url().default('http://renderer:3300'),
+  /** The service with MediaPipe and Whisper. */
+  ML_URL: z.url().default('http://ml:3400'),
 });
 
 function load() {

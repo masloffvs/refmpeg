@@ -12,6 +12,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { describeFile } from './artifacts.ts';
 import { probe, runFFmpeg } from './ffmpeg-runner.ts';
 import { acquireLock } from './lock.ts';
+import { runMl } from './ml.ts';
 import { remoteCalls } from './remote.ts';
 import { renderProject } from './remotion.ts';
 
@@ -109,6 +110,8 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
         callModel: remote.callModel,
         download: remote.download,
         renderProject: (render) => renderProject(render, { signal, tempFile, report }),
+        ml: (task) => runMl(task, { signal, tempFile, report }),
+        readText: (path) => Bun.file(path).text(),
         ffprobe: (path) => probe(path, { signal }),
         writeText: async (extension, content) => {
           const path = tempFile(extension);

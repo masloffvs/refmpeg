@@ -11,6 +11,8 @@ export const NODE_CATEGORIES = {
   color: { label: 'Цвет и эффекты', icon: 'material-symbols:palette-outline-rounded' },
   composite: { label: 'Композитинг', icon: 'material-symbols:layers-outline-rounded' },
   ai: { label: 'Нейросети', icon: 'material-symbols:neurology-outline-rounded' },
+  vision: { label: 'Google ML', icon: 'material-symbols:visibility-outline-rounded' },
+  reels: { label: 'Reels', icon: 'material-symbols:smartphone-outline' },
   remotion: { label: 'Remotion', icon: 'material-symbols:animation-rounded' },
   audio: { label: 'Звук', icon: 'material-symbols:graphic-eq-rounded' },
   adapter: { label: 'Адаптеры', icon: 'material-symbols:sync-alt-rounded' },
@@ -51,6 +53,14 @@ export interface ProjectRender {
   size: { width: number | null; height: number | null; fps: number | null; duration: number | null };
 }
 
+/** One run of a model in the ML service. */
+export interface MlTask {
+  task: 'background' | 'track' | 'reframe' | 'transcribe';
+  /** The files it works on, by their role. */
+  inputs: Record<string, MediaFile>;
+  options: Record<string, unknown>;
+}
+
 /** Everything a node may touch while it runs. Implemented by the worker. */
 export interface ProcessingContext {
   /** Aborted when the user cancels the run. ffmpeg()/ffprobe() already honour it. */
@@ -68,6 +78,10 @@ export interface ProcessingContext {
   callModel(call: ModelCall): Promise<unknown>;
   /** Renders a project in the renderer service; resolves with the path of each output. */
   renderProject(render: ProjectRender): Promise<Record<string, string>>;
+  /** Runs a local model (MediaPipe, Whisper); resolves with the path of each output. */
+  ml(task: MlTask): Promise<Record<string, string>>;
+  /** Contents of a text file, such as one a model wrote. */
+  readText(path: string): Promise<string>;
   /** Saves a file the model returned, an https or a data URL, and returns its path. */
   download(url: string, kind: MediaKind): Promise<string>;
   /** 0–100. ffmpeg() reports by itself; call this only for non-ffmpeg work. */
