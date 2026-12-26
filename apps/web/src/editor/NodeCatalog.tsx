@@ -1,10 +1,23 @@
-import { NODE_CATEGORIES, sourcePorts, targetPorts, type AnyNodeDefinition, type NodeCategory } from '@remppeg/node-sdk';
+import {
+  NODE_CATEGORIES, sourcePorts, targetPorts, type AnyNodeDefinition, type NodeCategory, type NodeMeta,
+} from '@remppeg/node-sdk';
 import { useState, type DragEvent, type KeyboardEvent } from 'react';
 import { useDefinition, useEditor, type LooseEnd } from '../store/editor.ts';
 import { cx, Icon } from '../ui/controls.tsx';
 import { KIND } from './kinds.ts';
 
 export const NODE_MIME = 'application/x-remppeg-node';
+
+/** A row like any other, only picking it opens the catalogues of neural networks. */
+const BROWSE: { id: string; meta: NodeMeta } = {
+  id: 'browse-models',
+  meta: {
+    title: 'Модели fal.ai и Replicate…',
+    category: 'ai',
+    icon: 'material-symbols:neurology-outline-rounded',
+    description: 'Поиск по каталогам: любая модель становится нодой',
+  },
+};
 
 /** Nodes that could take the other end of a loose link; all of them when there is none. */
 function useCandidates(end: LooseEnd | null): AnyNodeDefinition[] {
@@ -33,17 +46,23 @@ export function NodeCatalog({ end = null, autoFocus = false, draggable = false, 
   const [active, setActive] = useState(0);
   const candidates = useCandidates(end);
   const words = query.trim().toLowerCase().split(/\s+/);
-  const found = candidates.filter(({ id, meta }) => {
+  const matches = ({ id, meta }: typeof BROWSE) => {
     const text = `${meta.title} ${meta.description} ${id} ${NODE_CATEGORIES[meta.category].label}`.toLowerCase();
     return words.every((word) => text.includes(word));
-  });
+  };
+  const nodesFound = candidates.filter(matches);
+  const nothing = nodesFound.length === 0 && !matches(BROWSE);
+  // A search that found no node may be for a model that is not added yet.
+  const found = nodesFound.length === 0 || matches(BROWSE) ? [...nodesFound, BROWSE] : nodesFound;
   const groups = (Object.keys(NODE_CATEGORIES) as NodeCategory[])
     .map((category) => ({ category, nodes: found.filter((node) => node.meta.category === category) }))
     .filter((group) => group.nodes.length > 0);
   const ordered = groups.flatMap((group) => group.nodes);
 
+  const pick = (id: string) => (id === BROWSE.id ? onBrowse() : onPick(id));
+
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Enter' && ordered[active]) onPick(ordered[active].id);
+    if (event.key === 'Enter' && ordered[active]) pick(ordered[active].id);
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault();
     const next = (active + (event.key === 'ArrowDown' ? 1 : -1) + ordered.length) % Math.max(1, ordered.length);
@@ -68,15 +87,8 @@ export function NodeCatalog({ end = null, autoFocus = false, draggable = false, 
           className="h-10 w-full rounded-full bg-surface-container-highest pr-3 pl-10 outline-none placeholder:text-on-surface-variant focus:ring-2 focus:ring-primary"
         />
       </div>
-      <button
-        type="button"
-        onClick={onBrowse}
-        className="state-layer mx-2 mt-1 flex h-10 shrink-0 items-center gap-3 rounded-full bg-secondary-container px-3 text-left text-label text-on-secondary-container"
-      >
-        <Icon name="material-symbols:neurology-outline-rounded" />
-        <span className="truncate">Модели fal.ai и Replicate…</span>
-      </button>
       <div className="min-h-0 overflow-y-auto pb-2">
+        {nothing && <p className="px-4 pt-6 pb-2 text-center text-on-surface-variant">Ничего не нашлось</p>}
         {groups.map(({ category, nodes }) => (
           <section key={category}>
             <h4 className="px-4 pt-3 pb-1 text-small text-outline">{NODE_CATEGORIES[category].label}</h4>
@@ -86,19 +98,19 @@ export function NodeCatalog({ end = null, autoFocus = false, draggable = false, 
                 id={`catalog-${node.id}`}
                 type="button"
                 title={node.meta.description}
-                draggable={draggable}
+                draggable={draggable && node !== BROWSE}
                 onDragStart={(event: DragEvent) => {
                   event.dataTransfer.setData(NODE_MIME, node.id);
                   event.dataTransfer.effectAllowed = 'copy';
                 }}
                 onPointerMove={() => setActive(ordered.indexOf(node))}
-                onClick={() => onPick(node.id)}
+                onClick={() => pick(node.id)}
                 className={cx(
                   'flex h-10 w-full items-center gap-3 px-4 text-left text-label',
                   ordered[active] === node && 'bg-on-surface/8',
                 )}
               >
-                <span style={{ color: KIND[sourcePorts(node)[0]?.kind ?? 'video'].color }}>
+                <span style={{ color: KIND[('outputs' in node ? sourcePorts(node as AnyNodeDefinition)[0]?.kind : null) ?? 'video'].color }}>
                   <Icon name={node.meta.icon} />
                 </span>
                 <span className="truncate">{node.meta.title}</span>
@@ -106,9 +118,6 @@ export function NodeCatalog({ end = null, autoFocus = false, draggable = false, 
             ))}
           </section>
         ))}
-        {found.length === 0 && (
-          <p className="px-4 py-6 text-center text-on-surface-variant">Ничего не нашлось</p>
-        )}
       </div>
     </div>
   );
