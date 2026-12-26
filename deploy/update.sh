@@ -40,6 +40,8 @@ announce() {
     "{\"phase\":\"$1\",\"since\":\"$(date -u +%FT%TZ)\"}" EX 2700 </dev/null >/dev/null 2>&1 || true
 }
 
+# Runs from the EXIT trap, which older shellcheck does not see.
+# shellcheck disable=SC2317
 forget() {
   [[ -z ${announced:-} ]] || docker compose exec -T redis redis-cli del remppeg:update </dev/null >/dev/null 2>&1 || true
 }
