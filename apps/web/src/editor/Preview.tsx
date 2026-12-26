@@ -177,6 +177,70 @@ function Scrubber({ kind, src, thumb, duration, ratio }: {
   );
 }
 
+/** Sample a small patch of the decoded frame, independent of screen zoom or CSS scaling. */
+export function FrameSampler({ src, onPick }: { src: string; onPick(color: string): void }) {
+  const media = useRef<HTMLVideoElement>(null);
+  const [duration, setDuration] = useState(0);
+  const [time, setTime] = useState(0);
+  const [error, setError] = useState(false);
+  if (error) return <p className="text-small text-error">Не удалось прочитать кадр. Выберите цвет вручную.</p>;
+  return (
+    <div className="flex flex-col gap-1 rounded-2xl bg-surface-container p-2">
+      <p className="text-small text-on-surface-variant">Нажмите на фон, чтобы взять цвет.</p>
+      <Video
+        media={media}
+        src={src}
+        muted
+        preload="auto"
+        aria-label="Кадр для выбора цвета"
+        className="max-h-64 max-w-full cursor-crosshair self-center rounded-lg"
+        onError={() => setError(true)}
+        onLoadedMetadata={({ currentTarget }) => setDuration(currentTarget.duration)}
+        onClick={(event) => {
+          const video = event.currentTarget;
+          if (video.readyState < 2 || video.seeking) return;
+          const rect = video.getBoundingClientRect();
+          const x = Math.floor(((event.clientX - rect.left) / rect.width) * video.videoWidth);
+          const y = Math.floor(((event.clientY - rect.top) / rect.height) * video.videoHeight);
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 1;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return setError(true);
+          try {
+            const left = Math.max(0, Math.min(x - 2, video.videoWidth - 5));
+            const top = Math.max(0, Math.min(y - 2, video.videoHeight - 5));
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(video, left, top, 5, 5, 0, 0, 1, 1);
+            const rgb = ctx.getImageData(0, 0, 1, 1).data.slice(0, 3);
+            onPick('#' + Array.from(rgb, (v) => v.toString(16).padStart(2, '0')).join('').toUpperCase());
+          } catch {
+            setError(true);
+          }
+        }}
+      />
+      {duration > 0 && Number.isFinite(duration) && (
+        <div className="flex items-center gap-2">
+          <input
+            type="range"
+            aria-label="Время кадра"
+            min={0}
+            max={Math.max(0, duration - 0.001)}
+            step="any"
+            value={time}
+            className="min-w-0 grow accent-primary"
+            onChange={(event) => {
+              const next = event.target.valueAsNumber;
+              if (media.current) media.current.currentTime = next;
+              setTime(next);
+            }}
+          />
+          <span className="font-mono text-small text-on-surface-variant">{formatTimecode(time, 1)}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Full-size player for the inspector. */
 export function Player({ artifact }: { artifact: MediaDTO }) {
   const src = artifact.previewUrl ?? artifact.url;

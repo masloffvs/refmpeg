@@ -19,7 +19,7 @@ export type ParamControl =
   | { type: 'boolean' }
   | { type: 'select'; options: readonly SelectOption[] }
   | { type: 'text'; multiline: boolean; placeholder: string | undefined }
-  | { type: 'color' }
+  | { type: 'color'; sampleFrom?: string }
   | { type: 'timecode'; min: number; max: number | undefined }
   | { type: 'asset'; accept: MediaKind };
 
@@ -129,14 +129,15 @@ export const Param = {
     };
   },
 
-  color(o: BaseOptions<string>): ParamDef<string> {
+  /** sampleFrom names a video input whose frames can be sampled in the inspector. */
+  color(o: BaseOptions<string> & { sampleFrom?: string }): ParamDef<string> {
     return {
       schema: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Цвет в формате #RRGGBB'),
       label: o.label,
       description: o.description,
       default: o.default,
       connectable: null,
-      control: { type: 'color' },
+      control: { type: 'color', sampleFrom: o.sampleFrom },
     };
   },
 

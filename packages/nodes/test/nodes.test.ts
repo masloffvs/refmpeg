@@ -29,6 +29,25 @@ test('there is a way between the media kinds people mix up', () => {
   for (const [from, to] of pairs) expect(registry.adapters(from, [to]).length).toBeGreaterThan(0);
 });
 
+test('existing chroma key graphs keep their settings and accept a solid background', () => {
+  const node = registry.get('composite.chromakey')!;
+  const old = { color: '#1434EA', similarity: 0.1, blend: 0 };
+  expect(node.paramsSchema.parse(old)).toMatchObject({
+    ...old, despill: 'off', expand: 0, feather: 0, invert: false, fit: 'cover',
+  });
+  expect(node.inputs.background?.optional).toBe(true);
+  expect(node.paramsSchema.safeParse({ expand: 1.5 }).success).toBe(false);
+  expect(node.paramsSchema.safeParse({ color: 'green' }).success).toBe(false);
+});
+
+test('luma matte requires a positive brightness range', () => {
+  const node = registry.get('composite.luma-matte')!;
+  expect(node.validate(node.defaults)).toBeNull();
+  for (const black of [60, 75]) {
+    expect(node.validate({ ...node.defaults, black, white: 60 })).toContain('White point');
+  }
+});
+
 test('a sequence joins its files in order, whatever order they were linked in', async () => {
   const track = (name: string) => ({
     kind: 'audio' as const, path: `/${name}.flac`, hash: name, info: { duration: 2, hasAudio: true } as MediaInfo,

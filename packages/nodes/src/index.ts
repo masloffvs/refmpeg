@@ -3,6 +3,7 @@ import * as adapter from './adapter/index.ts';
 import * as audio from './audio/index.ts';
 import * as color from './color/index.ts';
 import * as composite from './composite/index.ts';
+import * as keying from './composite/keying.ts';
 import { ConcatNode } from './editing/concat.ts';
 import { CrossfadeNode } from './editing/crossfade.ts';
 import { FadeNode } from './editing/fade.ts';
@@ -30,7 +31,10 @@ export const registry = createRegistry([
   color.BlurNode,
   composite.OverlayNode,
   composite.TextNode,
-  composite.ChromaKeyNode,
+  keying.ChromaKeyNode,
+  keying.ChromaMatteNode,
+  keying.LumaMatteNode,
+  keying.MaskCompositeNode,
   audio.AttachAudioNode,
   audio.AudioSequenceNode,
   audio.MixNode,

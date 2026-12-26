@@ -126,6 +126,23 @@ const media = (outputs: OutputsDTO | null | undefined, name = 'video') => {
 const near = (a: number | null | undefined, b: number, tolerance = 0.15) =>
   a !== null && a !== undefined && Math.abs(a - b) <= tolerance;
 
+/** Sample the actual decoded output, not the JPEG thumbnail. MP4s have faststart. */
+async function checkKeyPixels(name: string, outputs: OutputsDTO | null | undefined, expected: number[]) {
+  const url = media(outputs)?.url;
+  if (!url) return check(name, false, 'no video');
+  const response = await fetch(file(url));
+  const decode = Bun.spawn([
+    'docker', 'compose', 'exec', '-T', 'worker', 'ffmpeg', '-v', 'error', '-i', 'pipe:0',
+    '-ss', '2.5', '-frames:v', '1', '-vf', 'crop=240:16:32:192,scale=3:1:flags=neighbor',
+    '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+  ], { stdin: new Uint8Array(await response.arrayBuffer()), stderr: 'pipe' });
+  const rgb = new Uint8Array(await new Response(decode.stdout).arrayBuffer());
+  if (await decode.exited) throw new Error(await new Response(decode.stderr).text());
+  // The left sample is on the screen, the right one inside the red subject.
+  const samples = [...rgb.slice(0, 3), ...rgb.slice(6)];
+  check(name, samples.length === 6 && expected.every((v, i) => near(samples[i], v, 15)), samples);
+}
+
 /* ── Scenarios ───────────────────────────────────────────────────────────── */
 
 async function everyNode(p: Project, clip: File, silent: File, tone: File, picture: File) {
@@ -160,6 +177,12 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['text', 'composite.text', {}, { ...src, 'param:text': 'title.value' }],
     ['caption', 'composite.text', { position: 'top' }, { ...src, 'param:text': 'label.text' }],
     ['key', 'composite.chromakey', {}, { 'in:foreground': 'mute.video', 'in:background': 'pic.image' }],
+    ['solid', 'composite.chromakey', { fill: '#0000FF', despill: 'green', expand: -2, feather: 1.5 }, { 'in:foreground': 'mute.video' }],
+    ['matte', 'composite.chroma-matte', { expand: 2, feather: 1 }, { 'in:foreground': 'mute.video' }],
+    ['luma', 'composite.luma-matte', { invert: true }, { 'in:video': 'matte.video' }],
+    ['masked', 'composite.mask', { fill: '#0000FF', invert: true }, { 'in:foreground': 'mute.video', 'in:mask': 'luma.video' }],
+    ['shortbg', 'composite.chromakey', { despill: 'blue', fit: 'contain' }, { 'in:foreground': 'src.video', 'in:background': 'mute.video' }],
+    ['stencil', 'composite.mask', {}, { 'in:foreground': 'src.video', 'in:background': 'trim.video', 'in:mask': 'pic.image' }],
     ['audio', 'adapter.extract-audio', {}, src],
     ['volume', 'audio.volume', { gain: -6, fadeIn: 0.5, fadeOut: 0.5 }, { 'in:audio': 'audio.audio' }],
     ['loud', 'audio.loudness', {}, { 'in:audio': 'tone.audio' }],
@@ -201,6 +224,20 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   length('speed', 2);
   length('slow', 8);
   length('overlay', 4);
+  for (const id of ['key', 'solid', 'matte', 'luma', 'masked']) {
+    length(id, 3);
+    size(id, 480, 480);
+  }
+  for (const id of ['shortbg', 'stencil']) {
+    length(id, 4);
+    size(id, 640, 360);
+    check(`nodes: ${id} keeps foreground audio and fps`, out(id)?.hasAudio && out(id)?.fps === 30, out(id));
+  }
+  await checkKeyPixels('key: black screen and white subject', state.matte?.outputs, [0, 0, 0, 255, 255, 255]);
+  await checkKeyPixels('key: inverted luma', state.luma?.outputs, [255, 255, 255, 0, 0, 0]);
+  for (const id of ['solid', 'masked']) {
+    await checkKeyPixels(`key: ${id} replaces green with blue and keeps red`, state[id]?.outputs, [0, 0, 255, 255, 0, 0]);
+  }
   length('attach', 4);
   length('loop', 3);
   length('still', 1.5);

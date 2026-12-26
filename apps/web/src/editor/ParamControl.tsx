@@ -4,12 +4,14 @@ import { formatNumber, formatTimecode, parseTimecode } from '../lib/format.ts';
 import { useEditor } from '../store/editor.ts';
 import { upload } from '../store/session.ts';
 import { cx, Icon, Switch } from '../ui/controls.tsx';
+import { FrameSampler } from './Preview.tsx';
 
 const FIELD =
   'rounded-xl bg-surface-container-highest px-3 text-on-surface outline-none ring-outline-variant ' +
   'focus:ring-2 focus:ring-primary aria-invalid:ring-2 aria-invalid:ring-error disabled:opacity-50';
 
 interface ControlProps {
+  nodeId?: string;
   param: ParamDef;
   value: unknown;
   /** Driven by an edge: shown, but not editable. */
@@ -18,7 +20,7 @@ interface ControlProps {
 }
 
 /** Renders whatever `defineNode` declared; there is no per-node UI code anywhere. */
-export function ParamControl({ param, value, linked, onChange }: ControlProps) {
+export function ParamControl({ nodeId, param, value, linked, onChange }: ControlProps) {
   const id = useId();
   const { control } = param;
   const checked = linked ? null : param.schema.safeParse(value);
@@ -39,6 +41,9 @@ export function ParamControl({ param, value, linked, onChange }: ControlProps) {
           <Control id={id} param={param} value={value} invalid={!!error} onChange={onChange} />
         )}
       </div>
+      {nodeId && !linked && control.type === 'color' && control.sampleFrom && (
+        <InputSampler nodeId={nodeId} input={control.sampleFrom} onPick={onChange} />
+      )}
       {!linked && control.type === 'number' && control.slider && (
         <input
           type="range"
@@ -57,6 +62,37 @@ export function ParamControl({ param, value, linked, onChange }: ControlProps) {
       )}
       {error && control.type !== 'asset' && <p className="text-small text-error">{error}</p>}
       {param.description && <p className="text-small text-outline">{param.description}</p>}
+    </div>
+  );
+}
+
+function InputSampler({ nodeId, input, onPick }: {
+  nodeId: string;
+  input: string;
+  onPick(color: string): void;
+}) {
+  const source = useEditor(({ edges, states }) => {
+    const edge = edges.find((edge) => edge.target === nodeId && edge.targetHandle === `in:${input}`);
+    if (!edge?.sourceHandle) return;
+    return states[edge.source]?.outputs?.[edge.sourceHandle.slice('out:'.length)];
+  });
+  const [open, setOpen] = useState(false);
+  if (source?.kind !== 'video') return null;
+  const url = source.previewUrl ?? source.url;
+  if (!url) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="state-layer flex h-8 items-center justify-center gap-2 rounded-full bg-secondary-container text-label text-on-secondary-container"
+      >
+        <Icon name="material-symbols:colorize-rounded" size={18} />
+        Пипетка по кадру
+        <Icon name={open ? 'material-symbols:expand-less-rounded' : 'material-symbols:expand-more-rounded'} size={18} />
+      </button>
+      {open && <FrameSampler key={source.hash} src={url} onPick={onPick} />}
     </div>
   );
 }

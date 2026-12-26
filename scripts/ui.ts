@@ -49,7 +49,7 @@ async function extend(page: Page, from: string, search: string, down = -120): Pr
 }
 
 try {
-  const clip = await fixture('ui.mp4', `-f lavfi -i "testsrc2=s=640x360:r=30:d=3,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`);
+  const clip = await fixture('ui.mp4', `-f lavfi -i "testsrc2=s=640x360:r=30:d=3,drawbox=x=288:y=148:w=64:h=64:color=lime:t=fill,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`);
 
   await step('a project is created and renamed', async () => {
     await page.goto(WEB);
@@ -65,6 +65,27 @@ try {
       name: clip.name, mimeType: 'video/mp4', buffer: Buffer.from(await clip.arrayBuffer()),
     });
     await node('Video').locator('img').waitFor();
+  });
+  await step('chroma key samples the foreground even without a background', async () => {
+    await extend(page, 'Video', 'хромакей');
+    await node('Chroma Key').waitFor();
+    await page.getByRole('button', { name: 'Пипетка по кадру' }).click();
+    const frame = page.getByLabel('Кадр для выбора цвета');
+    await frame.waitFor();
+    await page.waitForFunction(() => {
+      const video = document.querySelector<HTMLVideoElement>('video[aria-label="Кадр для выбора цвета"]');
+      return video && video.readyState >= 2 && !video.seeking;
+    });
+    await frame.click();
+    const color = await page.getByRole('textbox', { name: 'Key color', exact: true }).inputValue();
+    const [red, green, blue] = color.slice(1).match(/../g)!.map((hex) => parseInt(hex, 16));
+    if (red! > 10 || green! < 245 || blue! > 10) throw new Error(`Wrong sample: ${color}`);
+    await page.getByRole('button', { name: 'Рендер до сюда' }).click();
+    await node('Chroma Key').getByText('Готово').waitFor({ timeout: 120_000 });
+    await page.getByRole('button', { name: 'Закрыть инспектор' }).click();
+    await node('Chroma Key').getByRole('heading').click();
+    await page.keyboard.press('Delete');
+    await node('Chroma Key').waitFor({ state: 'detached' });
   });
   await step('a link dropped on the canvas adds a connected node', async () => {
     await extend(page, 'Video', 'Color Grade');

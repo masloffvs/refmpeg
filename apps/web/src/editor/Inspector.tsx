@@ -64,6 +64,7 @@ export function Inspector({ projectName }: { projectName: string }) {
         {params.map(([name, param]) => (
           <ParamControl
             key={`${id}.${name}`}
+            nodeId={id}
             param={param}
             value={node.data.params[name] ?? param.default}
             linked={linked.includes(`param:${name}`)}

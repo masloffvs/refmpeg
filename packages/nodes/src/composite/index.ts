@@ -1,5 +1,5 @@
 import { defineNode, ffColor, Param, Port, type MediaFile } from '@remppeg/node-sdk';
-import { EVEN, fitFilter } from '../filters.ts';
+import { EVEN } from '../filters.ts';
 
 /** Stills have to be looped to last as long as the video they are combined with. */
 const layerOptions = (layer: MediaFile) => (layer.kind === 'image' ? ['-loop', '1'] : []);
@@ -64,44 +64,6 @@ export const OverlayNode = defineNode({
       .map('[v]', '0:a?')
       .output(outPath);
     if (inputs.base.info.duration) command.setDuration(inputs.base.info.duration);
-    await command.run();
-    return { video: outPath };
-  },
-});
-
-export const ChromaKeyNode = defineNode({
-  id: 'composite.chromakey',
-  meta: {
-    title: 'Chroma Key',
-    category: 'composite',
-    icon: 'material-symbols:person-remove-outline-rounded',
-    description: 'Убирает фон заданного цвета и подставляет видео или картинку',
-  },
-  inputs: {
-    foreground: Port.video({ label: 'Foreground' }),
-    background: Port.image({ label: 'Background', accepts: ['video'] }),
-  },
-  outputs: { video: Port.video({ label: 'Composite' }) },
-  params: {
-    color: Param.color({ label: 'Key color', default: '#00B140' }),
-    similarity: Param.number({ label: 'Similarity', default: 0.15, min: 0.01, max: 0.6, step: 0.01 }),
-    blend: Param.number({ label: 'Edge blend', default: 0.05, min: 0, max: 0.5, step: 0.01 }),
-  },
-  async processing({ inputs, params, ctx }) {
-    const { width, height, duration } = inputs.foreground.info;
-    const outPath = ctx.tempFile('.mp4');
-    const command = ctx
-      .ffmpeg()
-      .input(inputs.foreground.path)
-      .input(inputs.background.path, ...layerOptions(inputs.background))
-      .complexFilter(
-        `[0:v]chromakey=${ffColor(params.color)}:${params.similarity}:${params.blend}[key]`,
-        `[1:v]${fitFilter(width ?? 1920, height ?? 1080, 'cover')}[bg]`,
-        `[bg][key]overlay=eof_action=pass,${EVEN}[v]`,
-      )
-      .map('[v]', '0:a?')
-      .output(outPath);
-    if (duration) command.setDuration(duration);
     await command.run();
     return { video: outPath };
   },
