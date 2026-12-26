@@ -8,6 +8,8 @@ const schema = z.object({
   S3_BUCKET: z.string().default('remppeg'),
   S3_ACCESS_KEY: z.string().min(1),
   S3_SECRET_KEY: z.string().min(1),
+  /** Holds the key that opens the stored API keys. */
+  KEYSTORE_DIR: z.string().default('/keystore'),
 });
 
 function load() {

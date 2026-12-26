@@ -7,3 +7,5 @@ dist
 .vite
 .claude
 ui.png
+ui-keys.png
+.keystore

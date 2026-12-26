@@ -42,7 +42,10 @@ export function HomePage() {
     <main className="mx-auto h-full max-w-6xl overflow-y-auto px-6 py-10">
       <title>Проекты — remppeg</title>
       <header className="flex items-center justify-between gap-4 pb-8">
-        <h1 className="text-headline">Проекты</h1>
+        <h1 className="grow text-headline">Проекты</h1>
+        <Button variant="tonal" icon="material-symbols:key-outline-rounded" onClick={() => navigate('/keys')}>
+          Ключи
+        </Button>
         {projects && projects.length > 0 && button}
       </header>
       {failure && (

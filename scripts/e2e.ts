@@ -6,7 +6,7 @@
 import { targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
 import { registry } from '../packages/nodes/src/index.ts';
 import type {
-  AssetDTO, JobDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, RunResultDTO,
+  AssetDTO, JobDTO, KeyAccountDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, RunResultDTO,
   SystemDTO,
 } from '../packages/protocol/src/index.ts';
 import { fixture, mark } from './fixture.ts';
@@ -383,6 +383,136 @@ async function uploads(p: Project, tone: File) {
   check('uploads: a deleted file is gone', (await http<AssetDTO[]>('GET', `/projects/${p.id}/assets`)).every((a) => a.id !== sound!.id));
 }
 
+async function keystore() {
+  const accounts = await Promise.all(
+    ['A', 'B'].map((name) => http<KeyAccountDTO>('POST', '/keystore', { provider: 'other', name: `e2e ${name}` }, 201)),
+  );
+  const [budget, foreign] = accounts as [KeyAccountDTO, KeyAccountDTO];
+  try {
+    const secret = (name: string) => `e2e-${name}-${crypto.randomUUID()}`;
+    const keys = [secret('one'), secret('two'), secret('three')];
+    for (const key of keys) await http('POST', `/keystore/${budget.id}/keys`, { key }, 201);
+    await http('POST', `/keystore/${foreign.id}/keys`, { key: secret('foreign') }, 201);
+    const listed = await (await fetch(`${WEB}/api/keystore`)).text();
+    check('keystore: the API never sends a key back', !keys.some((key) => listed.includes(key)) && listed.includes(keys[0]!.slice(-4)));
+    await http('POST', `/keystore/${foreign.id}/keys`, { key: keys[0] }, 409);
+    check('keystore: one key cannot be in two budgets', true);
+    await http('POST', `/keystore/${budget.id}/keys`, { key: 'short' }, 400);
+
+    // Rotation runs in a worker, where the nodes will use it. The names of the keys are printed, not the keys.
+    const script = `
+      import { KeyError, sqlClient, withKey } from '@remppeg/infra';
+      const id = '${budget.id}', name = (key) => key.split('-')[1];
+      const turns = [];
+      for (let i = 0; i < 4; i++) turns.push(await withKey(id, async ({ key }) => name(key)));
+      const parallel = await Promise.all([1, 2, 3].map(() => withKey(id, async ({ key }) => name(key))));
+      const tried = [];
+      const answer = await withKey(id, async ({ key }) => {
+        tried.push(name(key));
+        if (tried.length === 1) throw new KeyError('invalid', 'x');
+        if (tried.length === 2) throw new KeyError('rate-limit', 'x', 600);
+        return name(key);
+      });
+      const other = await withKey(id, async () => { throw new Error('not about the key'); }).catch((e) => e.message);
+      const after = await withKey(id, async ({ key }) => name(key));
+      const empty = await withKey(id, async () => { throw new KeyError('exhausted', 'x'); }).catch((e) => e.name);
+      console.log(JSON.stringify({ turns, parallel, tried, answer, other, after, empty }));
+      await sqlClient.end();
+      process.exit(0);`;
+    const run = Bun.spawn(['docker', 'compose', 'exec', '-T', '-w', '/app/apps/worker', 'worker', 'bun', 'run', '-'], { stdin: new Blob([script]), stderr: 'pipe' });
+    const output = await new Response(run.stdout).text();
+    if ((await run.exited) !== 0) throw new Error(await new Response(run.stderr).text());
+    const seen = JSON.parse(output) as Record<'turns' | 'parallel' | 'tried', string[]> & Record<'answer' | 'other' | 'after' | 'empty', string>;
+    check('keystore: keys take turns', seen.turns.join() === 'one,two,three,one', seen.turns);
+    check('keystore: simultaneous calls get different keys', new Set(seen.parallel).size === 3, seen.parallel);
+    check('keystore: a refused key is replaced by the next one', new Set(seen.tried).size === 3 && seen.answer === seen.tried[2], seen);
+    check('keystore: other errors do not touch the key', seen.other === 'not about the key' && seen.after === seen.answer, seen);
+    check('keystore: an empty budget fails instead of using another one', seen.empty === 'NodeError', seen);
+    const states = (await http<KeyAccountDTO[]>('GET', '/keystore')).find(({ id }) => id === budget.id)!.keys.map((key) => key.state).sort();
+    check('keystore: the list shows what happened', states.join() === 'invalid,resting,resting', states);
+  } finally {
+    await Promise.all(accounts.map(({ id }) => http('DELETE', `/keystore/${id}`, undefined, 204)));
+  }
+}
+
+/** Two proxies with a password inside the api container; every tunnel they open is printed. */
+const PROXIES = `
+  import net from 'node:net';
+  const pipe = (client, host, port, ready) => {
+    const target = net.connect(port, host, () => { client.write(ready); client.pipe(target).pipe(client); });
+    target.on('error', () => client.destroy());
+    client.on('close', () => target.destroy());
+  };
+  net.createServer((client) => {
+    client.on('error', () => {});
+    client.once('data', (data) => {
+      const text = data.toString();
+      if (!text.includes('Basic ' + btoa('user:p@ss'))) return client.end('HTTP/1.1 407 Proxy Authentication Required\\r\\n\\r\\n');
+      const [host, port] = text.split(' ')[1].split(':');
+      console.log('http ' + host);
+      pipe(client, host, Number(port), 'HTTP/1.1 200 OK\\r\\n\\r\\n');
+    });
+  }).listen(18080, '127.0.0.1');
+  net.createServer((client) => {
+    client.on('error', () => {});
+    client.once('data', () => {
+      client.write(Buffer.from([5, 2]));
+      client.once('data', (login) => {
+        if (login.subarray(2).toString().replace(/[^a-z@]/g, '') !== 'userp@ss') return client.end(Buffer.from([1, 1]));
+        client.write(Buffer.from([1, 0]));
+        client.once('data', (request) => {
+          const host = request.subarray(5, 5 + request[4]).toString();
+          console.log('socks5 ' + host);
+          pipe(client, host, request.readUInt16BE(5 + request[4]), Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+        });
+      });
+    });
+  }).listen(18081, '127.0.0.1', () => console.log('ready'));
+  setTimeout(() => process.exit(0), 45_000);`;
+
+async function proxies() {
+  const server = Bun.spawn(['docker', 'compose', 'exec', '-T', 'api', 'bun', 'run', '-'], { stdin: new Blob([PROXIES]), stderr: 'inherit' });
+  const reader = server.stdout.getReader();
+  let log = new TextDecoder().decode((await reader.read()).value);
+  void (async () => {
+    for (let next = await reader.read(); !next.done; next = await reader.read()) log += new TextDecoder().decode(next.value);
+  })();
+  check('proxy: the test proxies are up', log.includes('ready'), log);
+  const create = (name: string, proxy: string, expected: number) =>
+    http<KeyAccountDTO & { error?: string }>('POST', '/keystore', { provider: 'openai', name: `e2e ${name}`, proxy }, expected);
+  const made: KeyAccountDTO[] = [];
+  try {
+    for (const [kind, address] of [['http', 'user:p@ss@127.0.0.1:18080'], ['socks5', 'socks5://user:p%40ss@127.0.0.1:18081']] as const) {
+      const account = await create(kind, address, 201);
+      made.push(account);
+      check(`proxy: ${kind} works and tells where it comes out`, account.proxy?.exit?.ip && account.proxy.error === null, account.proxy);
+      check(`proxy: ${kind} is shown without its password`, account.proxy?.address === `${kind}://127.0.0.1:${kind === 'http' ? 18080 : 18081}` && !JSON.stringify(account).includes('ss@'), account.proxy);
+      const { keys } = await http<KeyAccountDTO>('POST', `/keystore/${account.id}/keys`, { key: `sk-e2e-${crypto.randomUUID()}` }, 201);
+      // The answer itself depends on the country the test runs in.
+      check(`proxy: a key is checked through ${kind}`, keys[0] && !keys[0].error?.includes('Прокси') && log.includes(`${kind} api.openai.com`), { keys, log });
+    }
+    const wrong = await create('wrong', 'socks5://user:nope@127.0.0.1:18081', 422);
+    check('proxy: a wrong password is named', wrong.error?.includes('логин или пароль'), wrong);
+    const dead = await create('dead', '127.0.0.1:9:user:pass', 422);
+    check('proxy: a dead proxy is refused', dead.error === 'Прокси не отвечает', dead);
+    await create('nonsense', 'ftp://127.0.0.1', 422);
+
+    server.kill();
+    await Bun.$`docker compose exec -T api bun -e ${"for (const p of require('fs').readdirSync('/proc')) { try { if (p != process.pid && /^\\d+$/.test(p) && require('fs').readFileSync('/proc/' + p + '/cmdline', 'utf8') === 'bun\\0run\\0-\\0') process.kill(+p) } catch {} }"}`.quiet();
+    const before = log.length;
+    const [account] = made;
+    const { proxy } = await http<KeyAccountDTO>('POST', `/keystore/${account!.id}/proxy/check`);
+    check('proxy: a proxy that went down is reported', proxy?.error === 'Прокси не отвечает' && proxy.exit === null, proxy);
+    const { keys } = await http<KeyAccountDTO>('POST', `/keystore/${account!.id}/keys`, { key: `sk-e2e-${crypto.randomUUID()}` }, 201);
+    check('proxy: without it nothing goes out directly', keys[1]?.state === 'unchecked' && keys[1].error?.includes('Прокси не отвечает') && log.length === before, keys);
+    const direct = await http<KeyAccountDTO>('PUT', `/keystore/${account!.id}/proxy`, { proxy: null });
+    check('proxy: it can be turned off', direct.proxy === null);
+  } finally {
+    server.kill();
+    await Promise.all(made.map(({ id }) => http('DELETE', `/keystore/${id}`, undefined, 204)));
+  }
+}
+
 async function gateway(p: Project, picture: File) {
   const ps = await Bun.$`docker compose ps --format json`.quiet().text();
   const open = ps.trim().split('\n').flatMap((line) => {
@@ -442,6 +572,8 @@ await Promise.all([
   scenario('trouble', (p) => trouble(p, clip!)),
   scenario('uploads', (p) => uploads(p, tone!)),
   scenario('gateway', (p) => gateway(p, picture!)),
+  scenario('keystore', () => keystore()),
+  scenario('proxy', () => proxies()),
 ]);
 
 console.log(`\n${failures === 0 ? 'All checks passed' : `${failures} checks FAILED`} in ${((Date.now() - started) / 1000).toFixed(1)}s`);

@@ -33,6 +33,7 @@ CMD ["bun", "src/migrate.ts"]
 FROM deps-server AS api
 COPY packages packages
 COPY apps/api apps/api
+RUN install -d -o bun -g bun -m 700 /keystore
 USER bun
 EXPOSE 4000
 CMD ["bun", "apps/api/src/index.ts"]
@@ -49,6 +50,7 @@ FROM ffmpeg AS worker
 COPY --from=deps-server /app /app
 COPY packages packages
 COPY apps/worker apps/worker
+RUN install -d -o bun -g bun -m 700 /keystore
 USER bun
 CMD ["bun", "apps/worker/src/index.ts"]
 

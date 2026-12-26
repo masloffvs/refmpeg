@@ -1,6 +1,7 @@
 import type { Graph } from '@remppeg/node-sdk';
 import type {
-  AssetDTO, JobDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, RunResultDTO, SystemDTO, Viewport,
+  AssetDTO, JobDTO, KeyAccountDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProviderId, RunResultDTO,
+  SystemDTO, Viewport,
 } from '@remppeg/protocol';
 
 export class ApiError extends Error {
@@ -47,6 +48,18 @@ export const api = {
     request<{ asset: AssetDTO; uploadUrl: string }>('POST', `/projects/${id}/assets`, { name, size }),
   completeAsset: (id: string) => request<AssetDTO>('POST', `/assets/${id}/complete`),
   deleteAsset: (id: string) => request<void>('DELETE', `/assets/${id}`),
+
+  keyAccounts: () => request<KeyAccountDTO[]>('GET', '/keystore'),
+  createKeyAccount: (provider: ProviderId, name: string, proxy: string | null) =>
+    request<KeyAccountDTO>('POST', '/keystore', { provider, name, proxy }),
+  renameKeyAccount: (id: string, name: string) => request<KeyAccountDTO>('PATCH', `/keystore/${id}`, { name }),
+  deleteKeyAccount: (id: string) => request<void>('DELETE', `/keystore/${id}`),
+  setProxy: (accountId: string, proxy: string | null) =>
+    request<KeyAccountDTO>('PUT', `/keystore/${accountId}/proxy`, { proxy }),
+  checkProxy: (accountId: string) => request<KeyAccountDTO>('POST', `/keystore/${accountId}/proxy/check`),
+  addKey: (accountId: string, key: string) => request<KeyAccountDTO>('POST', `/keystore/${accountId}/keys`, { key }),
+  checkKey: (id: string) => request<KeyAccountDTO>('POST', `/keys/${id}/check`),
+  deleteKey: (id: string) => request<void>('DELETE', `/keys/${id}`),
 
   system: () => request<SystemDTO>('GET', '/system'),
   downloadUrl: (inputHash: string, output: string, name: string) =>

@@ -70,13 +70,7 @@ export function MenuItem({ icon, label, hint, danger, disabled, onClick }: {
   );
 }
 
-export function ConfirmDialog({ title, text, action, onConfirm, onClose }: {
-  title: string;
-  text: string;
-  action: string;
-  onConfirm(): void;
-  onClose(): void;
-}) {
+export function Dialog({ title, onClose, children }: { title: string; onClose(): void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => ref.current?.showModal(), []);
   return (
@@ -86,12 +80,26 @@ export function ConfirmDialog({ title, text, action, onConfirm, onClose }: {
       className="m-auto w-96 max-w-[calc(100vw-2rem)] animate-enter rounded-3xl bg-surface-container-high p-6 text-on-surface backdrop:bg-scrim/60"
     >
       <h2 className="text-title-lg">{title}</h2>
+      {children}
+    </dialog>
+  );
+}
+
+export function ConfirmDialog({ title, text, action, onConfirm, onClose }: {
+  title: string;
+  text: string;
+  action: string;
+  onConfirm(): void;
+  onClose(): void;
+}) {
+  return (
+    <Dialog title={title} onClose={onClose}>
       <p className="mt-3 text-on-surface-variant">{text}</p>
       <div className="mt-6 flex justify-end gap-2">
         <Button variant="text" onClick={onClose}>Отмена</Button>
         <Button variant="danger" onClick={onConfirm}>{action}</Button>
       </div>
-    </dialog>
+    </Dialog>
   );
 }
 

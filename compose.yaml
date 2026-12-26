@@ -49,6 +49,7 @@ services:
   api:
     build: { context: ., target: api }
     environment: *backend-env
+    volumes: [keystore:/keystore]
     depends_on: *backend-deps
     healthcheck:
       test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:4000/api/health'); process.exit(r.ok ? 0 : 1)"]
@@ -67,6 +68,7 @@ services:
       <<: *backend-env
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
       FFMPEG_THREADS: ${FFMPEG_THREADS:-4}
+    volumes: [keystore:/keystore:ro]
     depends_on: *backend-deps
     init: true
     stop_grace_period: 60s
@@ -157,3 +159,5 @@ volumes:
   postgres-data:
   redis-data:
   minio-data:
+  # The key that opens the stored API keys. Kept apart from the database on purpose.
+  keystore:

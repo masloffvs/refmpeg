@@ -1,9 +1,10 @@
 import type { Artifact, Graph, MediaArtifact, MediaKind } from '@remppeg/node-sdk';
-import type { AssetStatus, JobStatus, RunStatus, Viewport } from '@remppeg/protocol';
-import { sql } from 'drizzle-orm';
+import type { AssetStatus, JobStatus, ProviderId, RunStatus, Viewport } from '@remppeg/protocol';
+import { relations, sql } from 'drizzle-orm';
 import {
   bigint, boolean, index, integer, jsonb, pgTable, real, text, timestamp, uuid,
 } from 'drizzle-orm/pg-core';
+import type { ProxyExit } from './proxy.ts';
 
 export type Outputs = Record<string, Artifact>;
 /** Where a job input comes from: known while planning, or produced by a job of the same run. */
@@ -106,6 +107,51 @@ export const nodeCache = pgTable('node_cache', {
   createdAt: createdAt(),
 });
 
+/** A separate budget at a provider: "fal.ai · client A". */
+export const keyAccounts = pgTable('key_accounts', {
+  id: id(),
+  provider: text('provider').$type<ProviderId>().notNull(),
+  name: text('name').notNull(),
+  /** Every request of the account goes through it. Sealed because of the password inside. */
+  proxySealed: text('proxy_sealed'),
+  /** The same proxy without the login, for the screen. */
+  proxyAddress: text('proxy_address'),
+  /** Where it came out at the last check, or why it did not. */
+  proxyExit: jsonb('proxy_exit').$type<ProxyExit>(),
+  proxyError: text('proxy_error'),
+  createdAt: createdAt(),
+});
+
+/** Keys of one account take turns. The secret itself never leaves the server. */
+export const apiKeys = pgTable(
+  'api_keys',
+  {
+    id: id(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => keyAccounts.id, { onDelete: 'cascade' }),
+    /** AES-256-GCM, opened with the master key from the `keystore` volume. */
+    sealed: text('sealed').notNull(),
+    fingerprint: text('fingerprint').notNull().unique(),
+    /** The last characters, to recognise the key by. */
+    hint: text('hint').notNull(),
+    state: text('state').$type<'unchecked' | 'ok' | 'invalid'>().notNull().default('unchecked'),
+    /** Out of money or over the rate limit until then. */
+    restUntil: timestamp('rest_until', { withTimezone: true }),
+    errorMessage: text('error_message'),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('api_keys_account_idx').on(t.accountId)],
+);
+
+export const keyAccountRelations = relations(keyAccounts, ({ many }) => ({ keys: many(apiKeys) }));
+export const apiKeyRelations = relations(apiKeys, ({ one }) => ({
+  account: one(keyAccounts, { fields: [apiKeys.accountId], references: [keyAccounts.id] }),
+}));
+
+export type KeyAccountRow = typeof keyAccounts.$inferSelect;
+export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type JobRow = typeof jobs.$inferSelect;
 export type AssetRow = typeof mediaAssets.$inferSelect;
 export type ProjectRow = typeof projects.$inferSelect;

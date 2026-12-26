@@ -60,6 +60,24 @@ try {
     await page.keyboard.press('Enter');
     await page.waitForFunction((name) => document.title.startsWith(name), NAME);
   });
+  await step('a key is stored and shown only by its end', async () => {
+    const secret = `ui-${crypto.randomUUID()}`;
+    await page.goto(`${WEB}/keys`);
+    await page.getByRole('button', { name: 'Новый аккаунт' }).click();
+    await page.getByRole('radio', { name: 'Другой сервис' }).click();
+    await page.getByLabel('Название', { exact: true }).fill(NAME);
+    await page.keyboard.press('Enter');
+    const card = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: `Удалить аккаунт «${NAME}»` }) });
+    await card.getByLabel('Новый ключ').fill(secret);
+    await card.getByRole('button', { name: 'Добавить' }).click();
+    await card.getByText(`•••• ${secret.slice(-4)}`).waitFor();
+    if ((await page.content()).includes(secret)) throw new Error('the key is still on the page');
+    await page.screenshot({ path: 'ui-keys.png' });
+    await card.getByRole('button', { name: `Удалить аккаунт «${NAME}»` }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click();
+    await card.waitFor({ state: 'detached' });
+    await page.goto(`${WEB}/p/${project}`);
+  });
   await step('an uploaded clip becomes a node with a thumbnail', async () => {
     await page.locator('input[type=file]').first().setInputFiles({
       name: clip.name, mimeType: 'video/mp4', buffer: Buffer.from(await clip.arrayBuffer()),

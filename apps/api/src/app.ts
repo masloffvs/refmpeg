@@ -1,11 +1,11 @@
 import {
-  cancelRuns, db, findCached, GPU_WORKER, jobs, mediaAssets, projects, publishAsset, queue, redis, storage,
-  toAssetDTO, toJobDTO, type ProjectRow,
+  addKey, apiKeys, cancelRuns, db, findCached, GPU_WORKER, jobs, keyAccounts, listKeyAccounts, mediaAssets,
+  NO_PROXY, projects, publishAsset, queue, redis, refreshKey, refreshProxy, sealProxy, storage, toAssetDTO, toJobDTO, type ProjectRow,
 } from '@remppeg/infra';
 import { emptyGraph, isMediaArtifact } from '@remppeg/node-sdk';
 import {
-  createAssetSchema, createProjectSchema, MAX_UPLOAD_BYTES, renameProjectSchema, saveGraphSchema,
-  startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO,
+  addKeySchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, MAX_UPLOAD_BYTES,
+  renameKeyAccountSchema, renameProjectSchema, saveGraphSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO,
 } from '@remppeg/protocol';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
@@ -242,5 +242,86 @@ app.delete('/assets/:id', async (c) => {
   const [row] = await db.delete(mediaAssets).where(eq(mediaAssets.id, id)).returning();
   if (!row) throw notFound('Файл');
   await storage.removePrefix(`${assetPrefix(row.projectId, id)}/`);
+  return c.body(null, 204);
+});
+
+/* ── Keystore: secrets come in and never go out ──────────────────────────── */
+
+const accountAnswer = async (id: string) => {
+  const [account] = await listKeyAccounts(id);
+  if (!account) throw notFound('Аккаунт');
+  return account;
+};
+
+async function getAccount(id: string) {
+  const [row] = await db.select().from(keyAccounts).where(eq(keyAccounts.id, id));
+  if (!row) throw notFound('Аккаунт');
+  return row;
+}
+
+/** A proxy is stored only after it has worked once. */
+const tryProxy = (accountId: string, text: string | null) =>
+  text === null
+    ? NO_PROXY
+    : sealProxy(accountId, text).catch((error: Error) => {
+        throw new HTTPException(422, { message: error.message });
+      });
+
+app.get('/keystore', async (c) => c.json(await listKeyAccounts()));
+
+app.post('/keystore', async (c) => {
+  const { proxy, ...values } = await body(c, createKeyAccountSchema);
+  const id = crypto.randomUUID();
+  await db.insert(keyAccounts).values({ id, ...values, ...(await tryProxy(id, proxy)) });
+  return c.json(await accountAnswer(id), 201);
+});
+
+app.patch('/keystore/:id', async (c) => {
+  const { id } = await getAccount(uuidParam(c, 'Аккаунт'));
+  await db.update(keyAccounts).set(await body(c, renameKeyAccountSchema)).where(eq(keyAccounts.id, id));
+  return c.json(await accountAnswer(id));
+});
+
+app.delete('/keystore/:id', async (c) => {
+  const { id } = await getAccount(uuidParam(c, 'Аккаунт'));
+  await db.delete(keyAccounts).where(eq(keyAccounts.id, id));
+  return c.body(null, 204);
+});
+
+app.put('/keystore/:id/proxy', async (c) => {
+  const { id } = await getAccount(uuidParam(c, 'Аккаунт'));
+  const { proxy } = await body(c, setProxySchema);
+  const [account] = await db.update(keyAccounts).set(await tryProxy(id, proxy)).where(eq(keyAccounts.id, id)).returning();
+  // Keys that could not be checked before may have been waiting for exactly this.
+  const waiting = and(eq(apiKeys.accountId, id), eq(apiKeys.state, 'unchecked'));
+  if (proxy) await Promise.all((await db.select().from(apiKeys).where(waiting)).map((key) => refreshKey(key, account!)));
+  return c.json(await accountAnswer(id));
+});
+
+app.post('/keystore/:id/proxy/check', async (c) => {
+  const account = await getAccount(uuidParam(c, 'Аккаунт'));
+  await refreshProxy(account);
+  return c.json(await accountAnswer(account.id));
+});
+
+app.post('/keystore/:id/keys', async (c) => {
+  const account = await getAccount(uuidParam(c, 'Аккаунт'));
+  const { key } = await body(c, addKeySchema);
+  const row = await addKey(account.id, account.provider, key);
+  if (!row) throw new HTTPException(409, { message: 'Такой ключ уже сохранён' });
+  await refreshKey(row, account);
+  return c.json(await accountAnswer(account.id), 201);
+});
+
+app.post('/keys/:id/check', async (c) => {
+  const [row] = await db.select().from(apiKeys).where(eq(apiKeys.id, uuidParam(c, 'Ключ')));
+  if (!row) throw notFound('Ключ');
+  await refreshKey(row, await getAccount(row.accountId));
+  return c.json(await accountAnswer(row.accountId));
+});
+
+app.delete('/keys/:id', async (c) => {
+  const [row] = await db.delete(apiKeys).where(eq(apiKeys.id, uuidParam(c, 'Ключ'))).returning();
+  if (!row) throw notFound('Ключ');
   return c.body(null, 204);
 });

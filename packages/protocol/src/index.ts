@@ -100,6 +100,55 @@ export interface SystemDTO {
   waiting: number;
 }
 
+/* ── Keystore ────────────────────────────────────────────────────────────── */
+
+/** Services whose API keys can be stored. `keys` is the page that issues them. */
+export const PROVIDERS = {
+  fal: { label: 'fal.ai', keys: 'https://fal.ai/dashboard/keys' },
+  gemini: { label: 'Google Gemini', keys: 'https://aistudio.google.com/apikey' },
+  openai: { label: 'OpenAI', keys: 'https://platform.openai.com/api-keys' },
+  replicate: { label: 'Replicate', keys: 'https://replicate.com/account/api-tokens' },
+  elevenlabs: { label: 'ElevenLabs', keys: 'https://elevenlabs.io/app/settings/api-keys' },
+  other: { label: 'Другой сервис', keys: null },
+} as const satisfies Record<string, { label: string; keys: string | null }>;
+export type ProviderId = keyof typeof PROVIDERS;
+
+export interface KeyDTO {
+  id: string;
+  /** The last characters. The key itself is never sent back. */
+  hint: string;
+  /** `resting`: out of money or over the limit, back in rotation at `restUntil`. */
+  state: 'unchecked' | 'ok' | 'invalid' | 'resting';
+  restUntil: string | null;
+  error: string | null;
+  lastUsedAt: string | null;
+}
+export interface KeyAccountDTO {
+  id: string;
+  provider: ProviderId;
+  name: string;
+  keys: KeyDTO[];
+  /** Null: requests go out directly. The login and the password are never sent back. */
+  proxy: {
+    address: string;
+    exit: { ip: string; country: string | null } | null;
+    error: string | null;
+  } | null;
+}
+
+const accountName = z.string().trim().min(1, 'Введите название').max(60);
+const proxyText = z.string().trim().min(1, 'Введите адрес прокси').max(1000);
+export const createKeyAccountSchema = z.object({
+  provider: z.enum(Object.keys(PROVIDERS) as [ProviderId, ...ProviderId[]]),
+  name: accountName,
+  proxy: proxyText.nullable().default(null),
+});
+export const renameKeyAccountSchema = z.object({ name: accountName });
+export const setProxySchema = z.object({ proxy: proxyText.nullable() });
+export const addKeySchema = z.object({
+  key: z.string().trim().min(16, 'Ключ слишком короткий').max(512).regex(/^[\x21-\x7e]+$/, 'В ключе лишние символы'),
+});
+
 /* ── Requests ────────────────────────────────────────────────────────────── */
 
 export const viewportSchema = z.object({ x: z.number(), y: z.number(), zoom: z.number() });
