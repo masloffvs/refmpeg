@@ -12,6 +12,7 @@ import { GeminiSpeechNode } from './ai/gemini-speech.ts';
 import { FishSpeechNode, FishTranscribeNode } from './ai/fish-audio.ts';
 import { NanoBananaNode } from './ai/nano-banana.ts';
 import { TranslateNode } from './ai/translate.ts';
+import * as effects from './audio/effects.ts';
 import * as audio from './audio/index.ts';
 import { VoiceMusicNode } from './audio/voice-music.ts';
 import * as color from './color/index.ts';
@@ -78,6 +79,13 @@ export const registry = createRegistry([
   reels.PunchZoomNode,
   reels.ProgressBarNode,
   audio.AttachAudioNode,
+  effects.AudioSpeedNode,
+  effects.PitchNode,
+  effects.RandomStartNode,
+  effects.ToneNode,
+  effects.CutNode,
+  effects.VoiceEffectNode,
+  effects.StereoNode,
   audio.AudioSequenceNode,
   audio.MixNode,
   VoiceMusicNode,

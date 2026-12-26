@@ -458,6 +458,13 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['volume', 'audio.volume', { gain: -6, fadeIn: 0.5, fadeOut: 0.5 }, { 'in:audio': 'audio.audio' }],
     ['loud', 'audio.loudness', {}, { 'in:audio': 'tone.audio' }],
     ['mix', 'audio.mix', {}, { 'in:a': 'volume.audio', 'in:b': 'loud.audio' }],
+    ['faster', 'audio.speed', { factor: 2 }, { 'in:audio': 'audio.audio' }],
+    ['higher', 'audio.pitch', { semitones: 7 }, { 'in:audio': 'tone.audio' }],
+    ['picked', 'audio.random-start', { margin: 50, length: 1 }, { 'in:audio': 'audio.audio' }],
+    ['boom', 'audio.tone', {}, { 'in:audio': 'tone.audio' }],
+    ['dull', 'audio.cut', {}, { 'in:audio': 'tone.audio' }],
+    ['phone', 'audio.voice-effect', { amount: 80 }, { 'in:audio': 'tone.audio' }],
+    ['wide', 'audio.stereo', {}, { 'in:audio': 'tone.audio' }],
     ['attach', 'audio.attach', { mode: 'mix' }, { ...src, 'in:audio': 'mix.audio' }],
     ['loop', 'audio.attach', { loop: true }, { 'in:video': 'mute.video', 'in:audio': 'tone.audio' }],
     ['frame', 'adapter.extract-frame', { time: 99 }, src],
@@ -517,6 +524,11 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   length('zoom', 1);
   length('wave', 3);
   length('mix', 4, 'audio');
+  length('faster', 2, 'audio');
+  length('picked', 1, 'audio');
+  for (const id of ['higher', 'boom', 'dull', 'phone', 'wide']) length(id, 3, 'audio');
+  const from = state.picked?.outputs?.start;
+  check('nodes: a random start leaves the asked part of the track after it', !!from && 'value' in from && Number(from.value) >= 0 && Number(from.value) <= 2, from);
   size('resize', 300, 402);
   size('crop', 320, 324);
   size('rotate', 360, 640);

@@ -1,5 +1,6 @@
 import { defineNode, Param, Port } from '@remppeg/node-sdk';
 import { even } from '../filters.ts';
+import { random } from '../random.ts';
 
 /**
  * How a person holding a camera moves. Shifts are fractions of the shorter side, angles degrees,
@@ -18,17 +19,6 @@ export interface Handheld {
   speed: number;
   rotation: number;
   take: number;
-}
-
-/** The same numbers for the same take, so that a render can be repeated. */
-function random(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let x = Math.imul(state ^ (state >>> 15), 1 | state);
-    x ^= x + Math.imul(x ^ (x >>> 7), 61 | x);
-    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 const n = (value: number) => value.toFixed(5);
