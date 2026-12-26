@@ -100,6 +100,12 @@ export interface SystemDTO {
   waiting: number;
 }
 
+/** An update of the server that is going on: the old version still works while it is `building`. */
+export interface UpdateDTO {
+  phase: 'building' | 'restarting';
+  since: string;
+}
+
 /* ── Keystore ────────────────────────────────────────────────────────────── */
 
 /** Services whose API keys can be stored. `keys` is the page that issues them. */

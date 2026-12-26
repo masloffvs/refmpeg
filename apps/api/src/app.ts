@@ -1,11 +1,11 @@
 import {
   addKey, addModel, apiKeys, cancelRuns, db, findCached, GPU_WORKER, jobs, keyAccounts, listKeyAccounts, listModels, mediaAssets,
-  NO_PROXY, projects, publishAsset, getProjectUpload, MAX_PROJECT_BYTES, setProjectUpload, uploadKey, queue, redis, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
+  NO_PROXY, projects, publishAsset, getProjectUpload, MAX_PROJECT_BYTES, setProjectUpload, uploadKey, queue, redis, UPDATE_KEY, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
 } from '@remppeg/infra';
 import { emptyGraph, isMediaArtifact, NodeError } from '@remppeg/node-sdk';
 import {
   addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, MAX_UPLOAD_BYTES,
-  renameKeyAccountSchema, renameProjectSchema, createProjectUploadSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO,
+  renameKeyAccountSchema, renameProjectSchema, createProjectUploadSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO, type UpdateDTO,
 } from '@remppeg/protocol';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
@@ -57,6 +57,13 @@ app.notFound((c) => c.json({ error: 'Не найдено' }, 404));
 app.get('/health', async (c) => {
   await Promise.all([db.execute(sql`select 1`), redis.ping()]);
   return c.json({ ok: true });
+});
+
+const updateMark = z.object({ phase: z.enum(['building', 'restarting']), since: z.string() });
+
+app.get('/update', async (c) => {
+  const mark = updateMark.safeParse(JSON.parse((await redis.get(UPDATE_KEY)) ?? 'null'));
+  return c.json((mark.success ? mark.data : null) satisfies UpdateDTO | null);
 });
 
 app.get('/system', async (c) => {

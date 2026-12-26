@@ -31,7 +31,21 @@ choose_hardware() {
   fi
 }
 
+# Tells the editor that an update is going on, so that people can pause. The mark is kept in Redis,
+# which an update leaves running and nothing outside can reach; it expires if this script is killed.
+# A failure here never stops an update.
+announce() {
+  announced=yes
+  docker compose exec -T redis redis-cli set remppeg:update \
+    "{\"phase\":\"$1\",\"since\":\"$(date -u +%FT%TZ)\"}" EX 2700 </dev/null >/dev/null 2>&1 || true
+}
+
+forget() {
+  [[ -z ${announced:-} ]] || docker compose exec -T redis redis-cli del remppeg:update </dev/null >/dev/null 2>&1 || true
+}
+
 start() {
+  announce restarting
   # For a few seconds after the api is replaced the gateway still asks its old address and gets 502.
   docker compose up -d --wait --wait-timeout 300 --remove-orphans \
     && curl -fsS -m 20 --retry 15 --retry-delay 2 --retry-connrefused -o /dev/null \
@@ -42,6 +56,7 @@ main() {
   cd "$(dirname "$(readlink -f "$0")")/.."
   exec 9>.git/deploy.lock
   flock -n 9 || { echo "Another update is still running"; exit 0; }
+  trap forget EXIT
 
   local target live bad changed=
   choose_hardware
@@ -64,6 +79,7 @@ main() {
   echo "Updating ${live:0:7} → ${target:0:7}: $(git log -1 --format=%s "$target")"
   git reset -q --hard "$target"
   # The old version keeps working while the new one is being built.
+  announce building
   if ! APP_REVISION="$target" docker compose build --quiet; then
     echo "The build failed, will try again"
     [[ -z $live ]] || git reset -q --hard "$live"

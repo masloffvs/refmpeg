@@ -5,6 +5,7 @@ import { Workspace } from './home/Workspace.tsx';
 import { KeysPage } from './keys/KeysPage.tsx';
 import { usePath } from './lib/router.ts';
 import { Snackbar } from './ui/overlays.tsx';
+import { UpdateBanner } from './ui/UpdateBanner.tsx';
 
 export function App() {
   const path = usePath();
@@ -18,6 +19,7 @@ export function App() {
           {path === '/keys' ? <KeysPage /> : path === '/about' ? <AboutPage /> : <HomePage favorites={path === '/favorites'} />}
         </Workspace>
       )}
+      <UpdateBanner />
       <Snackbar />
     </>
   );

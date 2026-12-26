@@ -32,6 +32,8 @@ export const remoteQueue = new Queue<QueuePayload, void, QueueJobName>(REMOTE_QU
 const EVENTS = 'remppeg:events:';
 export const EVENTS_PATTERN = `${EVENTS}*`;
 export const CANCEL_CHANNEL = 'remppeg:cancel';
+/** Written by deploy/update.sh while the server is being updated. */
+export const UPDATE_KEY = 'remppeg:update';
 
 export const publishEvent = (event: ProjectEvent) =>
   redis.publish(EVENTS + event.projectId, JSON.stringify(event));

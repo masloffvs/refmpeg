@@ -63,6 +63,19 @@ try {
     await page.keyboard.press('Enter');
     await page.waitForFunction((name) => document.title.startsWith(name), NAME);
   });
+  await step('an update of the server is announced on top, and ends with a reload', async () => {
+    const redis = async (...args: string[]) => {
+      const process = Bun.spawn(['docker', 'compose', 'exec', '-T', 'redis', 'redis-cli', ...args], { stdout: 'ignore' });
+      if ((await process.exited) !== 0) throw new Error('redis-cli failed');
+    };
+    await redis('set', 'remppeg:update', JSON.stringify({ phase: 'restarting', since: new Date().toISOString() }), 'EX', '60');
+    await page.getByText('Сервер перезапускается').waitFor();
+    await page.screenshot({ path: 'ui-update.png' });
+    await redis('del', 'remppeg:update');
+    await page.getByText('Обновление закончилось').waitFor();
+    await page.getByRole('button', { name: 'Перезагрузить' }).click();
+    await page.getByText('Обновление закончилось').waitFor({ state: 'detached' });
+  });
   await step('a key is stored and shown only by its end', async () => {
     const secret = `ui-${crypto.randomUUID()}`;
     await page.goto(`${WEB}/keys`);

@@ -2,7 +2,7 @@ import type { Graph } from '@remppeg/node-sdk';
 import type { ModelManifest, StoredManifest } from '@remppeg/nodes';
 import type {
   AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO,
-  SystemDTO, Viewport,
+  SystemDTO, UpdateDTO, Viewport,
 } from '@remppeg/protocol';
 
 export class ApiError extends Error {
@@ -74,6 +74,7 @@ export const api = {
   projectUpload: (id: string) => request<ProjectUploadDTO>('GET', `/remotion/uploads/${id}`),
 
   system: () => request<SystemDTO>('GET', '/system'),
+  update: () => request<UpdateDTO | null>('GET', '/update'),
   downloadUrl: (inputHash: string, output: string, name: string) =>
     `/api/cache/${inputHash}/${output}/download?name=${encodeURIComponent(name)}`,
 };
