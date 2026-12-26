@@ -1,6 +1,8 @@
 import { createRegistry } from '@remppeg/node-sdk';
 import * as adapter from './adapter/index.ts';
 export * from './ai/index.ts';
+export * from './optics/graph.ts';
+export * from './optics/profile.ts';
 export * from './reels/ass.ts';
 export { fillTemplate, trimText } from './text/index.ts';
 export { describeCountry } from './value/country.ts';
@@ -17,6 +19,7 @@ import { ColorSourceNode } from './source/color.ts';
 import * as composite from './composite/index.ts';
 import * as keying from './composite/keying.ts';
 import * as logic from './logic/index.ts';
+import * as optics from './optics/index.ts';
 import { ConcatNode } from './editing/concat.ts';
 import { CrossfadeNode } from './editing/crossfade.ts';
 import { FadeNode } from './editing/fade.ts';
@@ -26,6 +29,7 @@ import * as output from './output/index.ts';
 import * as reels from './reels/index.ts';
 import * as source from './source/index.ts';
 import * as text from './text/index.ts';
+import { HandheldNode } from './transform/handheld.ts';
 import * as transform from './transform/index.ts';
 import { CountryNode } from './value/country.ts';
 import * as value from './value/index.ts';
@@ -46,6 +50,9 @@ export const registry = createRegistry([
   transform.ResizeNode,
   transform.CropNode,
   transform.RotateNode,
+  optics.CameraOpticsNode,
+  optics.LensNode,
+  HandheldNode,
   color.ColorNode,
   color.BlurNode,
   composite.OverlayNode,

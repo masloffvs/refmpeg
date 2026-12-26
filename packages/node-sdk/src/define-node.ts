@@ -12,6 +12,7 @@ export const NODE_CATEGORIES = {
   composite: { label: 'Композитинг', icon: 'material-symbols:layers-outline-rounded' },
   ai: { label: 'Нейросети', icon: 'material-symbols:neurology-outline-rounded' },
   vision: { label: 'Google ML', icon: 'material-symbols:visibility-outline-rounded' },
+  optics: { label: 'Оптика', icon: 'material-symbols:camera-outline-rounded' },
   reels: { label: 'Reels', icon: 'material-symbols:smartphone-outline' },
   remotion: { label: 'Remotion', icon: 'material-symbols:animation-rounded' },
   audio: { label: 'Звук', icon: 'material-symbols:graphic-eq-rounded' },

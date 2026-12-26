@@ -432,7 +432,17 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['crop', 'video.crop', { left: 25, right: 25, top: 10 }, src],
     ['rotate', 'video.rotate', { angle: '90', flipX: true }, src],
     ['grade', 'color.grade', { saturation: 0, temperature: 4000, hue: 20 }, src],
+    ['shake', 'video.handheld', {}, src],
+    // A plain white picture: wherever the camera goes, no edge of it may show.
+    ['white', 'source.color', { color: `#FFFFF${mark.slice(-1)}`, width: 320, height: 240 }],
+    ['wall', 'adapter.image-to-video', { duration: 3 }, { 'in:image': 'white.image' }],
+    ['wild', 'video.handheld', { style: 'running', amount: 300, rotation: 200 }, { 'in:video': 'wall.video' }],
     ['blur', 'color.blur', { radius: 4 }, src],
+    ['glass', 'optics.lens', { base: 'vintage', grain: 0 }],
+    ['red', 'source.color', { color: `#D0201${mark.slice(-1)}`, width: 320, height: 240 }],
+    ['scarlet', 'adapter.image-to-video', { duration: 2 }, { 'in:image': 'red.image' }],
+    ['optic', 'optics.camera', {}, { 'in:video': 'scarlet.video', 'in:lens': 'glass.lens' }],
+    ['action', 'optics.camera', { camera: 'gopro' }, src],
     ['overlay', 'composite.overlay', { opacity: 60 }, { 'in:base': 'src.video', 'in:layer': 'pic.image' }],
     ['pip', 'composite.overlay', { anchor: 'center' }, { 'in:base': 'src.video', 'in:layer': 'mute.video' }],
     ['text', 'composite.text', {}, { ...src, 'param:text': 'title.value' }],
@@ -511,6 +521,25 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   size('crop', 320, 324);
   size('rotate', 360, 640);
   check('nodes: a clip without sound gets some in concat', out('concat')?.hasAudio);
+  length('shake', 4);
+  size('shake', 640, 360);
+  check('nodes: a handheld camera keeps the sound', out('shake')?.hasAudio);
+  const wild = media(state.wild?.outputs)?.url;
+  if (wild) {
+    const corners = [];
+    for (const at of [0, 1.3, 2.6]) for (const [x, y] of [[1, 1], [318, 1], [1, 238], [318, 238]] as const) corners.push(await pixel(wild, x, y, at));
+    check('nodes: a shaking camera never shows past the frame', corners.every((c) => looks(c, [255, 255, 255])), corners);
+  } else check('nodes: a shaking camera never shows past the frame', false, 'no video');
+  length('optic', 2);
+  length('action', 4);
+  size('action', 640, 360);
+  check('nodes: camera optics keep the sound', out('action')?.hasAudio);
+  const glass = media(state.optic?.outputs)?.url;
+  if (glass) {
+    // Fringes pull the colours apart at the edges; in the middle red has to stay red.
+    const [r, g, b] = await pixel(glass, 160, 120);
+    check('nodes: a lens does not swap colours', r! > 140 && g! < 100 && b! < 100, [r, g, b]);
+  } else check('nodes: a lens does not swap colours', false, 'no video');
   check('nodes: numbers travel through text', state.label?.outputs?.text && 'value' in state.label.outputs.text && state.label.outputs.text.value === '640 px', state.label);
   check('nodes: ProRes and HEVC come with a browser proxy', media(state.prores?.outputs)?.previewUrl && media(state.h265?.outputs)?.previewUrl);
   check('nodes: H.264 needs no proxy', media(state.h264?.outputs) && !media(state.h264?.outputs)?.previewUrl);
