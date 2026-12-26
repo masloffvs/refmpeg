@@ -1032,7 +1032,7 @@ async function models(p: Project, { events }: Mock, picture: File, tone: File) {
     check('models: a local file is uploaded and sent as a link', String(kling?.image_url).startsWith('https://files.mock/') && kling?.tail_image_url === undefined, kling);
     check('models: several pictures are sent as an array', submits(`edit ${run}`)[0]?.input?.image_urls?.length === 2, submits(`edit ${run}`)[0]?.input);
     check('models: files keep their type and the key stays out of signed links', events.some((e) => e.event === 'upload' && e.type === 'image/png' && e.size === picture.size) && !events.some((e) => e.leaked), events.filter((e) => e.event === 'upload'));
-    const banana = events.find((e) => e.provider === 'gemini' && e.input[0].text.includes(run));
+    const banana = events.find((e) => e.provider === 'gemini' && e.input?.[0]?.text?.includes(run));
     check('models: Gemini gets the picture inside the request', banana?.input[1]?.mime === 'image/png' && banana?.format?.aspect_ratio === '16:9', banana);
     check('models: a community model runs by version', events.some((e) => e.event === 'submit' && e.model === 'whisper-version'));
     check('money: a key without money is replaced by the next one', events.some((e) => e.event === 'refused') && events.every((e) => e.provider !== 'fal' || e.event !== 'submit' || e.key === 'fal-rich'));
@@ -1299,8 +1299,10 @@ await Promise.all([
   scenario('remotion', (p) => remotion(p)),
   scenario('vision', (p) => visionAndReels(p)),
   scenario('text', (p) => wording(p)),
-  ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock)), scenario('topics', (p) => topicSplitting(p, mock))] : []),
+  ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock))] : []),
 ]);
+// Alone, after the rest: it asks every service, and the others count what each service was asked.
+if (mock) await scenario('topics', (p) => topicSplitting(p, mock));
 await mock?.stop();
 
 console.log(`\n${failures === 0 ? 'All checks passed' : `${failures} checks FAILED`} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
