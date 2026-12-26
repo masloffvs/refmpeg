@@ -756,16 +756,19 @@ async function apipass(p: Project, events: Mock['events'], pic: Spec, run: strin
 }
 
 async function speech(p: Project, events: Mock['events'], tone: File, run: string) {
+  const accounts: string[] = [];
   const make = async (provider: string, names: string[]) => {
-    const { id } = await http<KeyAccountDTO>('POST', '/keystore', { provider, name: `e2e ${provider} speech ${run}` }, 201);
+    const { id } = await http<KeyAccountDTO>('POST', '/keystore', { provider, name: `e2e speech ${names[0]} ${run}` }, 201);
+    accounts.push(id);
     for (const name of names) await http('POST', `/keystore/${id}/keys`, { key: `${name}-${crypto.randomUUID()}` }, 201);
     return id;
   };
-  // The key without credits is the older one, so it is asked first.
-  const fish = await make('fishaudio', ['fish-bad', 'fish-poor', 'fish-rich']);
-  const gemini = await make('gemini', ['g-good']);
   try {
-    const keys = (await http<KeyAccountDTO[]>('GET', '/keystore')).find(({ id }) => id === fish)!.keys;
+    // Transcription and free cloning must not rotate the paid model's keys before it tries fish-poor.
+    const paid = await make('fishaudio', ['fish-bad', 'fish-poor', 'fish-rich']);
+    const fish = await make('fishaudio', ['fish-only']);
+    const gemini = await make('gemini', ['g-good']);
+    const keys = (await http<KeyAccountDTO[]>('GET', '/keystore')).find(({ id }) => id === paid)!.keys;
     check('fish audio: a wrong key is told apart without paying', keys.map((key) => key.state).join() === 'invalid,ok,ok', keys);
 
     const song = await p.upload(tone);
@@ -773,7 +776,7 @@ async function speech(p: Project, events: Mock['events'], tone: File, run: strin
       ['tone', 'source.audio', { asset: song.id }],
       ['heard', 'ai.fish-transcribe', { account: fish }, { 'in:audio': 'tone.audio' }],
       ['turned', 'ai.translate', { account: gemini, to: 'de', style: `run ${run}` }, { 'param:text': 'heard.text' }],
-      ['said', 'ai.fish-speech', { account: fish, model: 's3-pro', voice: `voice-${run}` }, { 'param:text': 'turned.text' }],
+      ['said', 'ai.fish-speech', { account: paid, model: 's3-pro', voice: `voice-${run}` }, { 'param:text': 'turned.text' }],
       ['cloned', 'ai.fish-speech', { account: fish, text: `clone ${run}` }, { 'in:sample': 'tone.audio', 'param:sampleText': 'heard.text' }],
     ));
     const { jobs, state } = await p.run();
@@ -796,8 +799,7 @@ async function speech(p: Project, events: Mock['events'], tone: File, run: strin
     check('translate: the language and the style are asked for', asked?.input.system_instruction.includes('German') && asked.input.system_instruction.includes(`run ${run}`), asked);
     check('money: speech moves on to a key with credits', events.some((e) => e.provider === 'fishaudio' && e.event === 'refused') && said?.key === 'fish-rich', events.filter((e) => e.provider === 'fishaudio').map((e) => [e.event, e.model, e.key]));
   } finally {
-    await http('DELETE', `/keystore/${fish}`, undefined, 204);
-    await http('DELETE', `/keystore/${gemini}`, undefined, 204);
+    await Promise.all(accounts.map((id) => http('DELETE', `/keystore/${id}`, undefined, 204)));
   }
 }
 
