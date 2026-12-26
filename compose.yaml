@@ -20,7 +20,7 @@ services:
   # ── The only service with a published port ─────────────────────────────────
   gateway:
     build: { context: docker, dockerfile: gateway.Dockerfile }
-    ports: ["${PUBLIC_BIND:-127.0.0.1}:${PUBLIC_PORT:-8090}:80"]
+    ports: ["${PUBLIC_BIND:-0.0.0.0}:${PUBLIC_PORT:-8090}:80"]
     depends_on:
       web: { condition: service_healthy }
       api: { condition: service_healthy }

@@ -125,7 +125,8 @@ async function compose(
   await command.complexFilter('[bg][cutout]overlay=format=yuv444[v]')
     .map('[v]', '0:a?')
     .expectDuration(foreground.info.duration)
-    .output(video)
+    // The overlay time base can otherwise leave the last MP4 sample with zero duration.
+    .output(video, { fps: foreground.info.fps ?? undefined })
     .run();
   return { video };
 }
