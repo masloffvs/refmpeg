@@ -352,6 +352,57 @@ async function visionAndReels(p: Project) {
 }
 
 /** Text and conditions are computed by the API itself; here they also drive a render. */
+/** Cutting into parts: at silences of made-up sound, and by the meaning of real speech. */
+async function splitting(p: Project, { events }: Mock) {
+  // Nine seconds of tone with two pauses, a little off the thirds.
+  const beeps = `-f lavfi -i "aevalsrc=0.4*sin(2*PI*440*t)*not(between(t\\,2.4\\,3.0)+between(t\\,6.2\\,6.8)):s=48000:d=9"`;
+  const picture = `-f lavfi -i "testsrc2=s=320x240:r=30:d=9,${mark}"`;
+  const talk = ['The first part is about cats. Cats sleep all day.', 'Now we speak about rockets. Rockets fly to the moon.'];
+  const [clip, track, speech] = await Promise.all([
+    fixture('beeps.mp4', `${picture} ${beeps} -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac`),
+    fixture('short.wav', '-f lavfi -i "sine=f=300:d=5"'),
+    fixture('talk.wav', `-f lavfi -i "flite=text='${talk.join(' ')}':voice=slt" -af volume=0.9${Math.floor(Math.random() * 9000)} -ar 48000`),
+  ].map((file) => file.then((f) => p.upload(f))));
+
+  const run = crypto.randomUUID().slice(0, 8);
+  const { id: gemini } = await http<KeyAccountDTO>('POST', '/keystore', { provider: 'gemini', name: `e2e split ${run}` }, 201);
+  try {
+    await http('POST', `/keystore/${gemini}/keys`, { key: `g-split-${crypto.randomUUID()}` }, 201);
+    await p.save(build(
+      ['clip', 'source.video', { asset: clip!.id }],
+      ['short', 'source.audio', { asset: track!.id }],
+      ['speech', 'source.audio', { asset: speech!.id }],
+      ['cut', 'video.split-silence', { parts: 3 }, { 'in:video': 'clip.video' }],
+      ['wrong', 'video.split-silence', { parts: 2 }, { 'in:video': 'clip.video', 'in:audio': 'short.audio' }],
+      // A video that lasts as long as the speech, to be cut by it.
+      ['still', 'source.color', { color: `#10203${run.slice(0, 1)}`, width: 320, height: 240 }],
+      ['long', 'adapter.image-to-video', {}, { 'in:image': 'still.image', 'param:duration': 'info.duration' }],
+      ['info', 'value.media-info', {}, { 'in:media': 'speech.audio' }],
+      ['topics', 'ai.split-meaning', { account: gemini, parts: 2, language: 'en', look: `run ${run}`, tolerance: 200 }, { 'in:video': 'long.video', 'in:audio': 'speech.audio' }],
+      ['second', 'video.fade', {}, { 'in:video': 'topics.part.2' }],
+    ));
+    const { state } = await p.run();
+    const part = (id: string, i: number) => media(state[id]?.outputs, `part.${i}`)?.info.duration ?? 0;
+    const text = (id: string, name: string) => {
+      const artifact = state[id]?.outputs?.[name];
+      return artifact && 'value' in artifact ? String(artifact.value) : '';
+    };
+    const cuts = text('cut', 'cuts').split(', ').map(Number);
+    check('split: the cuts fall in the pauses', cuts.length === 2 && cuts[0]! >= 2.4 && cuts[0]! <= 3 && cuts[1]! >= 6.2 && cuts[1]! <= 6.8, [cuts, state.cut]);
+    const lengths = [1, 2, 3].map((i) => part('cut', i));
+    check('split: the parts are what lies between the cuts', near(lengths[0], cuts[0]!, 0.06) && near(lengths[1], cuts[1]! - cuts[0]!, 0.06) && near(lengths.reduce((a, b) => a + b), 9, 0.1), lengths);
+    check('split: a track of another length is refused', /Длины не совпадают/.test(state.wrong?.error ?? ''), state.wrong);
+    const length = media(state.long?.outputs)?.info.duration ?? 0;
+    const halves = [part('topics', 1), part('topics', 2)];
+    check('split: speech is cut into parts with titles', halves.every((h) => h > 1) && near(halves[0]! + halves[1]!, length, 0.1) && text('topics', 'title.1') === 'part 1' && text('topics', 'title.2') === 'part 2', [halves, length, state.topics]);
+    const asked = events.find((e) => e.event === 'submit' && e.input?.system_instruction?.includes(`run ${run}`));
+    check('split: the model is given numbered sentences with their times', /^1 \[0:00\] .*cats/i.test(asked?.input.text ?? '') && /rockets/i.test(asked?.input.text ?? ''), asked?.input.text);
+    check('split: a part feeds the next node', near(media(state.second?.outputs)?.info.duration, halves[1]!, 0.1), [media(state.second?.outputs)?.info, halves]);
+  } finally {
+    await http('DELETE', `/keystore/${gemini}`, undefined, 204);
+  }
+}
+
 async function wording(p: Project) {
   const salt = crypto.randomUUID().slice(0, 8);
   const graph = build(
@@ -409,7 +460,19 @@ async function wording(p: Project) {
 async function everyNode(p: Project, clip: File, silent: File, tone: File, picture: File) {
   const [a, b, sound, image] = await Promise.all([clip, silent, tone, picture].map((source) => p.upload(source)));
   const src = { 'in:video': 'src.video' };
+  // Noise does not compress: far more than a megabyte, so that fitting it takes real work.
+  const noisy = await p.upload(await fixture('noisy.mp4', `-f lavfi -i "testsrc2=s=1280x720:r=30:d=8,noise=alls=30:allf=t+u,${mark}" -f lavfi -i "sine=f=500:d=8" -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p -c:a aac`));
+  const loud = { 'in:audio': 'tone.audio' };
   const graph = build(
+    ['noisy', 'source.video', { asset: noisy.id }],
+    ['fit', 'output.compress-video', { size: 1 }, { 'in:video': 'noisy.video' }],
+    ['lighter', 'output.compress-video', { mode: 'quality', quality: 'small', codec: 'h265' }, { 'in:video': 'noisy.video' }],
+    ['fits', 'output.compress-video', { size: 100 }, src],
+    ['thumb', 'output.compress-image', { quality: 40, side: 100 }, { 'in:image': 'pic.image' }],
+    ['webp', 'output.compress-image', { format: 'webp' }, { 'in:image': 'pic.image' }],
+    ['mp3', 'output.compress-audio', { bitrate: '64', mono: true }, loud],
+    ['aac', 'output.compress-audio', { format: 'm4a' }, loud],
+    ['opus', 'output.compress-audio', { format: 'ogg' }, loud],
     ['src', 'source.video', { asset: a!.id }],
     ['mute', 'source.video', { asset: b!.id }],
     ['tone', 'source.audio', { asset: sound!.id }],
@@ -467,6 +530,7 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['wide', 'audio.stereo', {}, { 'in:audio': 'tone.audio' }],
     ['attach', 'audio.attach', { mode: 'mix' }, { ...src, 'in:audio': 'mix.audio' }],
     ['loop', 'audio.attach', { loop: true }, { 'in:video': 'mute.video', 'in:audio': 'tone.audio' }],
+    ['swap', 'audio.attach', {}, { ...src, 'in:audio': 'higher.audio' }],
     ['frame', 'adapter.extract-frame', { time: 99 }, src],
     ['still', 'adapter.image-to-video', { duration: 1.5 }, { 'in:image': 'frame.image' }],
     ['zoom', 'adapter.image-to-video', { duration: 1, zoom: 20 }, { 'in:image': 'pic.image' }],
@@ -476,6 +540,7 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['vp9', 'output.export', { format: 'webm-vp9', quality: 'small', fps: '24' }, { 'in:video': 'trim.video' }],
     ['prores', 'output.export', { format: 'mov-prores' }, src],
     ['gif', 'output.gif', { width: 160 }, src],
+    ['halves', 'video.split-silence', { parts: 2 }, src],
   );
   const covered = new Set(graph.nodes.map((node) => node.type));
   // Those that cost money have a scenario of their own.
@@ -492,6 +557,16 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   check('nodes: work is spread over replicas', new Set(jobs.map((job) => job.worker)).size > 1, jobs.map((j) => j.worker));
 
   const out = (id: string, name?: string) => media(state[id]?.outputs, name)?.info;
+  /** The pitch of a tone over its first two seconds, counted from the times it crosses zero. */
+  const hertz = async (id: string, name?: string) => {
+    const bytes = new Uint8Array(await (await fetch(file(media(state[id]?.outputs, name)!.url!))).arrayBuffer());
+    const pcm = new Int16Array(await (await fixture('pitch.raw', '-i @in -map 0:a:0 -t 2 -ac 1 -ar 8000 -f s16le', bytes)).arrayBuffer());
+    const rises = pcm.reduce((count, sample, i) => count + (i > 0 && pcm[i - 1]! < 0 && sample >= 0 ? 1 : 0), 0);
+    return rises / (pcm.length / 8000);
+  };
+  // One after the other: both go through the same file in the container.
+  const [before, wanted, after] = [await hertz('src'), await hertz('higher', 'audio'), await hertz('swap')];
+  check('nodes: the sound of a video is replaced with the new one', near(after, wanted, 5) && Math.abs(after - before) > 50, { before, wanted, after });
   const length = (id: string, seconds: number, name?: string) =>
     check(`nodes: ${id} lasts ${seconds}s`, near(out(id, name)?.duration, seconds), out(id, name));
   const size = (id: string, w: number, h: number) =>
@@ -552,6 +627,18 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     const [r, g, b] = await pixel(glass, 160, 120);
     check('nodes: a lens does not swap colours', r! > 140 && g! < 100 && b! < 100, [r, g, b]);
   } else check('nodes: a lens does not swap colours', false, 'no video');
+  check('nodes: a split video adds up to the whole', near((out('halves', 'part.1')?.duration ?? 0) + (out('halves', 'part.2')?.duration ?? 0), 4, 0.1), [out('halves', 'part.1'), out('halves', 'part.2')]);
+  const bytes = (id: string, name?: string) => out(id, name)?.size ?? 0;
+  check('compress: the video fits into the asked size', bytes('fit') > 300_000 && bytes('fit') <= 1_000_000 && bytes('noisy') > 3_000_000, [bytes('noisy'), bytes('fit')]);
+  check('compress: with a smaller picture for so few bits', out('fit')?.height === 480 && out('fit')?.hasAudio && near(out('fit')?.duration, 8), out('fit'));
+  check('compress: by quality keeps the size of the frame', bytes('lighter') < bytes('noisy') / 2 && out('lighter')?.height === 720 && out('lighter')?.videoCodec === 'hevc', out('lighter'));
+  check('compress: a video that already fits is left as it is', bytes('fits') === bytes('src'), [bytes('src'), bytes('fits')]);
+  const thumb = out('thumb', 'image');
+  check('compress: a picture is shrunk to the longest side', Math.max(thumb?.width ?? 0, thumb?.height ?? 0) === 100, thumb);
+  check('compress: WebP keeps the size', out('webp', 'image')?.videoCodec === 'webp' && out('webp', 'image')?.width === out('pic', 'image')?.width, out('webp', 'image'));
+  for (const [id, codec] of [['mp3', 'mp3'], ['aac', 'aac'], ['opus', 'opus']] as const) {
+    check(`compress: ${id} is ${codec} of the same length`, out(id, 'audio')?.audioCodec === codec && near(out(id, 'audio')?.duration, 3), out(id, 'audio'));
+  }
   check('nodes: numbers travel through text', state.label?.outputs?.text && 'value' in state.label.outputs.text && state.label.outputs.text.value === '640 px', state.label);
   check('nodes: ProRes and HEVC come with a browser proxy', media(state.prores?.outputs)?.previewUrl && media(state.h265?.outputs)?.previewUrl);
   check('nodes: H.264 needs no proxy', media(state.h264?.outputs) && !media(state.h264?.outputs)?.previewUrl);
@@ -1171,7 +1258,7 @@ await Promise.all([
   scenario('remotion', (p) => remotion(p)),
   scenario('vision', (p) => visionAndReels(p)),
   scenario('text', (p) => wording(p)),
-  ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!))] : []),
+  ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock))] : []),
 ]);
 await mock?.stop();
 

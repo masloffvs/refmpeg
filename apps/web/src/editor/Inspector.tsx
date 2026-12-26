@@ -22,7 +22,9 @@ export function Inspector({ projectName }: { projectName: string }) {
   const definition = useDefinition(node?.data.type);
   if (!node || !definition) return null;
 
-  const outputs = Object.entries(state?.outputs ?? {});
+  // The database keeps outputs in an order of its own.
+  const order = Object.keys(definition.outputs);
+  const outputs = Object.entries(state?.outputs ?? {}).sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
   const files = outputs.filter((entry): entry is [string, MediaDTO] => isMediaKind(entry[1].kind));
   const texts = outputs.flatMap(([name, artifact]) => (artifact.kind === 'string' && artifact.value ? [[name, artifact.value] as const] : []));
   // Read here: the compiler lifts `state!.inputHash` out of a closure into the render, where there may be no state.

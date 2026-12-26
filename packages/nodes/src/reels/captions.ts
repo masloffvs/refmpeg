@@ -1,7 +1,7 @@
 import { defineNode, NodeError, Param, Port, type MediaFile, type ProcessingContext } from '@remppeg/node-sdk';
 import { buildAss, buildSrt, type Transcript } from './ass.ts';
 
-const language = Param.select({
+export const language = Param.select({
   label: 'Language',
   default: 'auto',
   options: [
@@ -19,7 +19,7 @@ const hint = Param.text({
   description: 'Слова, которые часто распознаются неверно: имена, бренды',
 });
 
-async function listen(ctx: ProcessingContext, inputs: Record<string, MediaFile>, options: Record<string, unknown>) {
+export async function listen(ctx: ProcessingContext, inputs: Record<string, MediaFile>, options: Record<string, unknown>) {
   const out = await ctx.ml({ task: 'transcribe', inputs, options });
   const transcript = JSON.parse(await ctx.readText(out.data!)) as Transcript;
   if (transcript.segments.length === 0) throw new NodeError('Речи не нашлось');

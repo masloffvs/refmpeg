@@ -4,7 +4,7 @@
  */
 
 export type VideoCodec = 'h264' | 'h265' | 'vp9' | 'prores' | 'copy' | 'none';
-export type AudioCodec = 'aac' | 'opus' | 'flac' | 'pcm' | 'copy' | 'none';
+export type AudioCodec = 'aac' | 'opus' | 'mp3' | 'flac' | 'pcm' | 'copy' | 'none';
 
 export interface OutputOptions {
   /** `false` stream-copies: instant, but cuts land on keyframes. Default `true`. */
@@ -13,6 +13,8 @@ export interface OutputOptions {
   audio?: AudioCodec;
   /** Constant quality, lower is better. Intermediates default to a visually lossless 16. */
   crf?: number;
+  /** kbit/s, instead of constant quality: for a file that has to fit a size. H.264 and H.265 only. */
+  videoBitrate?: number;
   preset?: string;
   audioBitrate?: string;
   fps?: number;
@@ -48,11 +50,19 @@ const CONTAINERS: Record<string, ContainerDefaults> = {
   '.flac': { video: 'none', audio: 'flac' },
   '.m4a': { video: 'none', audio: 'aac' },
   '.wav': { video: 'none', audio: 'pcm' },
+  '.mp3': { video: 'none', audio: 'mp3' },
+  '.ogg': { video: 'none', audio: 'opus' },
   '.png': { video: 'none', audio: 'none', image: true },
   '.jpg': { video: 'none', audio: 'none', image: true },
   '.webp': { video: 'none', audio: 'none', image: true },
   '.gif': { video: 'none', audio: 'none', image: true },
 };
+
+/** Constant quality, or a bitrate that may peak a little above itself. */
+const rate = (o: OutputOptions, crf: number): string[] =>
+  o.videoBitrate === undefined
+    ? ['-crf', String(o.crf ?? crf)]
+    : ['-b:v', `${o.videoBitrate}k`, '-maxrate', `${Math.round(o.videoBitrate * 1.5)}k`, '-bufsize', `${o.videoBitrate * 2}k`];
 
 function videoArgs(codec: VideoCodec, o: OutputOptions): string[] {
   switch (codec) {
@@ -62,13 +72,13 @@ function videoArgs(codec: VideoCodec, o: OutputOptions): string[] {
       return ['-c:v', 'copy'];
     case 'h264':
       return [
-        '-c:v', 'libx264', '-preset', o.preset ?? 'veryfast', '-crf', String(o.crf ?? 16),
+        '-c:v', 'libx264', '-preset', o.preset ?? 'veryfast', ...rate(o, 16),
         // A keyframe every second keeps scrubbing in the browser responsive.
         '-pix_fmt', 'yuv420p', '-force_key_frames', 'expr:gte(t,n_forced*1)',
       ];
     case 'h265':
       return [
-        '-c:v', 'libx265', '-preset', o.preset ?? 'fast', '-crf', String(o.crf ?? 20),
+        '-c:v', 'libx265', '-preset', o.preset ?? 'fast', ...rate(o, 20),
         '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1', '-x265-params', 'log-level=error',
       ];
     case 'vp9':
@@ -91,6 +101,8 @@ function audioArgs(codec: AudioCodec, o: OutputOptions): string[] {
       return ['-c:a', 'aac', '-b:a', o.audioBitrate ?? '256k'];
     case 'opus':
       return ['-c:a', 'libopus', '-b:a', o.audioBitrate ?? '160k'];
+    case 'mp3':
+      return ['-c:a', 'libmp3lame', '-b:a', o.audioBitrate ?? '192k'];
     case 'flac':
       return ['-c:a', 'flac'];
     case 'pcm':

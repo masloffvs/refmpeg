@@ -27,6 +27,8 @@ import { FadeNode } from './editing/fade.ts';
 import { SpeedNode } from './editing/speed.ts';
 import { TrimNode } from './editing/trim.ts';
 import * as output from './output/index.ts';
+import * as compress from './output/compress.ts';
+import * as split from './split/index.ts';
 import * as reels from './reels/index.ts';
 import * as source from './source/index.ts';
 import * as text from './text/index.ts';
@@ -86,6 +88,11 @@ export const registry = createRegistry([
   effects.CutNode,
   effects.VoiceEffectNode,
   effects.StereoNode,
+  split.SplitSilenceNode,
+  split.SplitMeaningNode,
+  compress.CompressVideoNode,
+  compress.CompressImageNode,
+  compress.CompressAudioNode,
   audio.AudioSequenceNode,
   audio.MixNode,
   VoiceMusicNode,

@@ -29,7 +29,7 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
   const upload = useEditor((s) => s.uploads[assetId]);
 
   const known = state?.outputs ?? remembered;
-  const outputs = visibleOutputs(sourcePorts(definition), links, Object.keys(known ?? {}));
+  const outputs = visibleOutputs(sourcePorts(definition), links, Object.keys(known ?? {}), { ...definition.defaults, ...data.params });
   const inputs = visiblePorts(targetPorts(definition), links);
   const main = outputs[0]?.kind ?? 'video';
   const isValue = definition.meta.category === 'value' || !isMediaKind(main);

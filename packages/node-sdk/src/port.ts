@@ -26,6 +26,8 @@ export interface PortDef<
    * them is linked (or, for outputs, until the node has produced that many).
    */
   readonly sequence: string | null;
+  /** For an output of a list: the param that says how many of the list the node will produce. */
+  readonly countedBy?: string;
   readonly description: string | undefined;
   /** Validates the runtime value of an input port. */
   readonly schema: z.ZodType;
@@ -102,12 +104,18 @@ function sequence<K extends PortKind>(kind: K, options: { label: string }): Sequ
 function list<K extends PortKind>(
   kind: K,
   name: string,
-  options: PortOptions & { max: number; /** How many must be linked. */ min?: number },
+  options: PortOptions & {
+    max: number;
+    /** How many must be linked. */
+    min?: number;
+    /** Outputs only: the name of the param with their number, so that they show before any render. */
+    countedBy?: string;
+  },
 ): Record<string, PortDef<K, PortKind, true>> {
-  const { max, min = 0, label, ...rest } = options;
+  const { max, min = 0, label, countedBy, ...rest } = options;
   const ports = Array.from({ length: max }, (_, i) => [
     `${name}.${i + 1}`,
-    { ...port(kind)({ ...rest, label: max > 1 ? `${label} ${i + 1}` : label, optional: i >= min }), sequence: name },
+    { ...port(kind)({ ...rest, label: max > 1 ? `${label} ${i + 1}` : label, optional: i >= min }), sequence: name, ...(countedBy ? { countedBy } : {}) },
   ]);
   return Object.fromEntries(ports) as Record<string, PortDef<K, PortKind, true>>;
 }

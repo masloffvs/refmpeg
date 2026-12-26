@@ -52,6 +52,7 @@ export interface SourcePort {
   /** The node may finish without it. */
   optional: boolean;
   sequence: string | null;
+  countedBy: string | null;
 }
 
 /** Everything an edge can end at: declared inputs plus connectable params. */
@@ -91,19 +92,22 @@ export function visiblePorts(ports: readonly TargetPort[], linked: readonly stri
   });
 }
 
-/** A list of outputs shows its first item, everything linked and everything there is a result for. */
+/**
+ * A list of outputs shows its first item, everything linked and everything there is a result for.
+ * A counted list shows as many as its param asks for, and whatever is still linked beyond that.
+ */
 export const visibleOutputs = (
   ports: readonly SourcePort[],
   linked: readonly string[],
   produced: readonly string[],
+  params: Readonly<Record<string, unknown>> = {},
 ): SourcePort[] =>
-  ports.filter(
-    (port) =>
-      !port.sequence ||
-      port === ports.find((other) => other.sequence === port.sequence) ||
-      linked.includes(port.handle) ||
-      produced.includes(port.name),
-  );
+  ports.filter((port) => {
+    if (!port.sequence || linked.includes(port.handle)) return true;
+    const list = ports.filter((other) => other.sequence === port.sequence);
+    if (port.countedBy) return list.indexOf(port) < Number(params[port.countedBy]);
+    return port === list[0] || produced.includes(port.name);
+  });
 
 export const sourcePorts = (definition: AnyNodeDefinition): SourcePort[] =>
   Object.entries(definition.outputs).map(([name, port]) => ({
@@ -113,6 +117,7 @@ export const sourcePorts = (definition: AnyNodeDefinition): SourcePort[] =>
     kind: port.kind,
     optional: port.optional,
     sequence: port.sequence,
+    countedBy: port.countedBy ?? null,
   }));
 
 /* ── Traversal ───────────────────────────────────────────────────────────── */

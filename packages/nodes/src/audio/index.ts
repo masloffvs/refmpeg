@@ -135,10 +135,10 @@ export const MixNode = defineNode({
 export const AttachAudioNode = defineNode({
   id: 'audio.attach',
   meta: {
-    title: 'Attach Audio',
+    title: 'Replace Audio',
     category: 'audio',
     icon: 'material-symbols:music-video-rounded',
-    description: 'Кладёт звук под видео: заменяет дорожку или подмешивает к ней',
+    description: 'Замена аудио в видео: новый звук вместо старого или поверх него (replace / attach audio)',
   },
   inputs: {
     video: Port.video({ label: 'Video' }),

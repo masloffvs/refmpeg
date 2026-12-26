@@ -316,10 +316,19 @@ Bun.serve({
     if (host === 'generativelanguage.googleapis.com') {
       if (path === 'v1beta/models') return json({ models: [] });
       const { model, input, response_format, system_instruction } = await request.json();
-      // With instructions it is a translation, without them a picture, unless sound was asked for.
+      // With instructions it is a translation or a split, without them a picture, unless sound was asked for.
       if (response_format?.type === 'audio') {
         say({ event: 'submit', provider: 'gemini', model, input: { text: input[0].content[0].text } });
         return json({ steps: [{ type: 'model_output', content: [{ type: 'audio', mime_type: 'audio/mpeg', data: MEDIA['voice.mp3'] }] }] });
+      }
+      // A split is answered with parts of equal numbers of sentences.
+      const split = /into exactly (\d+) consecutive parts/.exec(system_instruction ?? '');
+      if (split) {
+        const count = Number(split[1]);
+        const total = input[0].text.split('\n').length;
+        const parts = Array.from({ length: count }, (_, i) => ({ last: Math.round((total * (i + 1)) / count), title: `part ${i + 1}` }));
+        say({ event: 'submit', provider: 'gemini', model, input: { system_instruction, text: input[0].text } });
+        return json({ steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify({ parts }) }] }] });
       }
       if (system_instruction) {
         say({ event: 'submit', provider: 'gemini', model, input: { system_instruction, text: input[0].text } });
