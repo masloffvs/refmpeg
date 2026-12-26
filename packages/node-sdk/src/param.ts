@@ -4,6 +4,8 @@ import type { MediaFile, MediaKind, ScalarKind } from './media.ts';
 export interface SelectOption<V extends string = string> {
   readonly value: V;
   readonly label: string;
+  /** More words a long list is searched by. */
+  readonly search?: string;
 }
 
 /** Serializable description of the control the inspector renders. */

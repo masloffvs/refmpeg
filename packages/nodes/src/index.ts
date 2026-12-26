@@ -2,6 +2,9 @@ import { createRegistry } from '@remppeg/node-sdk';
 import * as adapter from './adapter/index.ts';
 export * from './ai/index.ts';
 export * from './reels/ass.ts';
+export { fillTemplate, trimText } from './text/index.ts';
+export { describeCountry } from './value/country.ts';
+export { SOCIAL_FORMATS } from './value/social.ts';
 export * from './remotion/index.ts';
 import { GeminiSpeechNode } from './ai/gemini-speech.ts';
 import { FishSpeechNode, FishTranscribeNode } from './ai/fish-audio.ts';
@@ -10,8 +13,10 @@ import { TranslateNode } from './ai/translate.ts';
 import * as audio from './audio/index.ts';
 import { VoiceMusicNode } from './audio/voice-music.ts';
 import * as color from './color/index.ts';
+import { ColorSourceNode } from './source/color.ts';
 import * as composite from './composite/index.ts';
 import * as keying from './composite/keying.ts';
+import * as logic from './logic/index.ts';
 import { ConcatNode } from './editing/concat.ts';
 import { CrossfadeNode } from './editing/crossfade.ts';
 import { FadeNode } from './editing/fade.ts';
@@ -20,8 +25,11 @@ import { TrimNode } from './editing/trim.ts';
 import * as output from './output/index.ts';
 import * as reels from './reels/index.ts';
 import * as source from './source/index.ts';
+import * as text from './text/index.ts';
 import * as transform from './transform/index.ts';
+import { CountryNode } from './value/country.ts';
 import * as value from './value/index.ts';
+import { SocialSizeNode } from './value/social.ts';
 import * as vision from './vision/index.ts';
 
 /** The single list of built-in nodes. Adding a node here is all the UI and workers need. */
@@ -29,6 +37,7 @@ export const registry = createRegistry([
   source.VideoSourceNode,
   source.AudioSourceNode,
   source.ImageSourceNode,
+  ColorSourceNode,
   TrimNode,
   ConcatNode,
   CrossfadeNode,
@@ -76,6 +85,21 @@ export const registry = createRegistry([
   value.TextValueNode,
   value.MathNode,
   value.MediaInfoNode,
+  SocialSizeNode,
+  CountryNode,
+  text.TrimTextNode,
+  text.JoinTextNode,
+  text.TemplateNode,
+  text.ReplaceTextNode,
+  text.SplitTextNode,
+  text.ChangeCaseNode,
+  text.TextInfoNode,
+  text.TextToNumberNode,
+  logic.CompareNumbersNode,
+  logic.CompareTextNode,
+  logic.BooleanNode,
+  logic.IfNumberNode,
+  logic.IfTextNode,
   output.ExportNode,
   output.GifNode,
 ]);

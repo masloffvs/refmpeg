@@ -1,4 +1,4 @@
-import type { MediaKind, ParamDef } from '@remppeg/node-sdk';
+import type { MediaKind, ParamDef, SelectOption } from '@remppeg/node-sdk';
 import { useId, useRef, useState, type CSSProperties } from 'react';
 import { formatNumber, formatTimecode, parseTimecode } from '../lib/format.ts';
 import { navigate } from '../lib/router.ts';
@@ -143,6 +143,10 @@ function Control({ id, param, value, invalid, onChange }: {
     case 'boolean':
       return <Switch label={param.label} checked={Boolean(value)} onChange={onChange} />;
     case 'select':
+      // A list too long to scroll through is searched instead.
+      if (control.options.length > 30) {
+        return <SearchSelect id={id} label={param.label} options={control.options} value={String(value)} onChange={onChange} />;
+      }
       return control.options.length <= 3 ? (
         <div id={id} role="radiogroup" aria-label={param.label} className="nodrag flex gap-0.5">
           {control.options.map((option) => (
@@ -232,6 +236,103 @@ function Control({ id, param, value, invalid, onChange }: {
     case 'account':
       return <AccountSelect id={id} provider={control.provider} value={value as string | null} onChange={onChange} />;
   }
+}
+
+/** A field that is typed into to narrow the list below it. */
+function SearchSelect({ id, label, options, value, onChange }: {
+  id: string;
+  label: string;
+  options: readonly SelectOption[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [query, setQuery] = useState<string | null>(null);
+  const [active, setActive] = useState(0);
+  const open = query !== null;
+  const current = options.find((option) => option.value === value)?.label ?? value;
+  const wanted = (query ?? '').trim().toLocaleLowerCase();
+  const found = options.filter((option) => `${option.label} ${option.search ?? ''}`.toLocaleLowerCase().includes(wanted));
+  const list = `${id}-list`;
+  const choose = (option: SelectOption | undefined) => {
+    if (option) onChange(option.value);
+    setQuery(null);
+  };
+
+  return (
+    <span className="relative block">
+      <input
+        id={id}
+        type="text"
+        role="combobox"
+        aria-expanded={open}
+        aria-controls={list}
+        autoComplete="off"
+        value={query ?? current}
+        placeholder={current}
+        onFocus={() => {
+          setQuery('');
+          setActive(0);
+        }}
+        onBlur={() => setQuery(null)}
+        onChange={(event) => {
+          setQuery(event.target.value);
+          setActive(0);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const step = event.key === 'ArrowDown' ? 1 : -1;
+            const next = Math.min(found.length - 1, Math.max(0, active + step));
+            setActive(next);
+            document.getElementById(`${list}-${next}`)?.scrollIntoView({ block: 'nearest' });
+          } else if (event.key === 'Enter') {
+            choose(found[active]);
+            event.currentTarget.blur();
+          } else if (event.key === 'Escape') {
+            event.stopPropagation();
+            event.currentTarget.blur();
+          }
+        }}
+        className={cx(FIELD, 'nodrag h-10 w-full pr-9')}
+      />
+      <Icon
+        name="material-symbols:search-rounded"
+        className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-on-surface-variant"
+      />
+      {open && (
+        <ul
+          id={list}
+          role="listbox"
+          aria-label={label}
+          // Pressing inside the list must not take the focus away from the field, which closes it.
+          onMouseDown={(event) => event.preventDefault()}
+          className="nodrag nowheel absolute top-11 right-0 left-0 z-20 max-h-56 overflow-y-auto rounded-xl bg-surface-container-highest py-1 shadow-lg"
+        >
+          {found.map((option, i) => (
+            <li
+              key={option.value}
+              id={`${list}-${i}`}
+              role="option"
+              aria-selected={option.value === value}
+              onClick={() => {
+                choose(option);
+                (document.activeElement as HTMLElement | null)?.blur();
+              }}
+              onMouseEnter={() => setActive(i)}
+              className={cx(
+                'cursor-pointer px-3 py-1.5 text-body',
+                i === active && 'bg-secondary-container text-on-secondary-container',
+                option.value === value && 'font-medium',
+              )}
+            >
+              {option.label}
+            </li>
+          ))}
+          {found.length === 0 && <li className="px-3 py-1.5 text-body text-on-surface-variant">Ничего не нашлось</li>}
+        </ul>
+      )}
+    </span>
+  );
 }
 
 /** Keeps half-typed text local and commits it once it parses. */

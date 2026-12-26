@@ -230,6 +230,9 @@ async function remotion(p: Project) {
   check('remotion: an overlay lies over the video and lets it through', looks(corner, [0, 255, 0]) && looks(rest, source.slice(0, 3)), [corner, rest, source]);
 }
 
+const WORDING = registry.all.filter((d) => ['text', 'logic'].includes(d.meta.category)
+  || ['source.color', 'value.social-size', 'value.country'].includes(d.id));
+
 /** Those that run a model of their own have a scenario too: they are slow and need a person to look at. */
 const MODELS_AND_REELS = registry.all.filter((d) => ['vision', 'reels'].includes(d.meta.category)
   || ['ai.transcribe-local', 'audio.voice-music'].includes(d.id));
@@ -348,6 +351,61 @@ async function visionAndReels(p: Project) {
   check('reels: a head with a background is refused in words', refused.jobs.some((job) => job.nodeId === 'bad' && job.error?.includes('без фона')), refused.jobs.map((job) => job.error));
 }
 
+/** Text and conditions are computed by the API itself; here they also drive a render. */
+async function wording(p: Project) {
+  const salt = crypto.randomUUID().slice(0, 8);
+  const graph = build(
+    ['raw', 'value.text', { value: `  раз два три четыре ${salt}  ` }],
+    ['cut', 'text.trim', { unit: 'words', limit: 2, ellipsis: true }, { 'in:text': 'raw.value' }],
+    ['info', 'text.info', {}, { 'in:text': 'raw.value' }],
+    ['many', 'logic.compare', { b: 3 }, { 'param:a': 'info.words' }],
+    ['word', 'logic.compare-text', { operation: 'contains', b: 'два' }, { 'param:a': 'cut.text' }],
+    ['both', 'logic.boolean', {}, { 'param:a': 'many.result', 'param:b': 'word.result' }],
+    ['seconds', 'logic.if-number', { then: 1, otherwise: 3 }, { 'param:condition': 'both.result' }],
+    ['mood', 'logic.if-text', { then: 'много', otherwise: 'мало' }, { 'param:condition': 'both.result' }],
+    ['line', 'text.template', { template: '{1|upper} — {2}, {3:1} c' }, { 'in:value.1': 'cut.text', 'in:value.2': 'mood.value', 'in:value.3': 'seconds.value' }],
+    ['loud', 'text.case', {}, { 'in:text': 'mood.value' }],
+    ['swap', 'text.replace', { find: 'много', replacement: '42' }, { 'in:text': 'mood.value' }],
+    ['count', 'text.to-number', {}, { 'in:text': 'swap.text' }],
+    ['pick', 'text.split', { separator: 'custom', custom: '—', index: -1 }, { 'in:text': 'line.text' }],
+    ['all', 'text.join', { separator: 'comma' }, { 'in:part.1': 'loud.text', 'in:part.2': 'count.value', 'in:part.3': 'pick.part' }],
+    ['short', 'adapter.image-to-video', {}, { 'in:image': 'paint.image', 'param:duration': 'seconds.value' }],
+    ['sign', 'composite.text', {}, { 'in:video': 'short.video', 'param:text': 'all.text' }],
+    ['size', 'value.social-size', { format: 'tiktok' }],
+    // The blue channel differs from run to run, so that the picture is never found in the cache.
+    ['paint', 'source.color', { color: `#FF00${salt.slice(0, 1)}0` }, { 'param:width': 'size.width', 'param:height': 'size.height' }],
+    ['where', 'value.country', { country: 'JP', width: 400 + (parseInt(salt.slice(1, 3), 16) % 100) * 4 }],
+    ['about', 'text.template', { template: `{1}: {2} ({3}) ${salt}` }, { 'in:value.1': 'where.name', 'in:value.2': 'where.language', 'in:value.3': 'size.ratio' }],
+  );
+  const covered = new Set(graph.nodes.map((node) => node.type));
+  check('text: every text and logic node is exercised', WORDING.every((d) => covered.has(d.id)), WORDING.filter((d) => !covered.has(d.id)).map((d) => d.id));
+  await p.save(graph);
+  const { status, jobs, state } = await p.run();
+  const value = (id: string, name: string) => {
+    const artifact = state[id]?.outputs?.[name];
+    return artifact && 'value' in artifact ? artifact.value : undefined;
+  };
+  check('text: the chain of conditions and templates comes out right', value('line', 'text') === 'РАЗ ДВА… — много, 1.0 c', [value('line', 'text'), state.line]);
+  check('text: parts, numbers and cases are joined', value('all', 'text') === 'МНОГО, 42, много, 1.0 c', value('all', 'text'));
+  // Pictures, renders and whatever waits for one of them go through the queue; the rest is answered at once.
+  check('text: only the pictures needed a worker', jobs.every((job) => ['short', 'sign', 'paint', 'where', 'about'].includes(job.nodeId)), jobs.map((job) => job.nodeId));
+  const painted = media(state.paint?.outputs, 'image');
+  check('color: a picture of the size the network asks for', painted?.info.width === 1080 && painted.info.height === 1920, painted?.info);
+  if (painted?.url) {
+    const dot = await pixel(painted.url, 500, 900);
+    check('color: of the chosen colour', looks(dot, [255, 0, parseInt(`${salt.slice(0, 1)}0`, 16)]), dot);
+  }
+  const flag = media(state.where?.outputs, 'flag');
+  check('country: the flag is drawn at the asked size', !!flag && flag.info.height === (flag.info.width ?? 0) * 0.75, flag?.info);
+  if (flag?.url) {
+    const [w, h] = [flag.info.width!, flag.info.height!];
+    const [middle, corner] = [await pixel(flag.url, w / 2, h / 2), await pixel(flag.url, 5, 5)];
+    check('country: and it is the flag of Japan', looks(middle, [188, 0, 45]) && looks(corner, [255, 255, 255]), [middle, corner]);
+  }
+  check('country: the name and the language are told', value('about', 'text') === `Япония: японский (9:16) ${salt}`, value('about', 'text'));
+  check('text: a condition sets the length of a render', status === 'completed' && near(media(state.sign?.outputs)?.info.duration, 1), [status, media(state.sign?.outputs)?.info]);
+}
+
 async function everyNode(p: Project, clip: File, silent: File, tone: File, picture: File) {
   const [a, b, sound, image] = await Promise.all([clip, silent, tone, picture].map((source) => p.upload(source)));
   const src = { 'in:video': 'src.video' };
@@ -404,7 +462,7 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   );
   const covered = new Set(graph.nodes.map((node) => node.type));
   // Those that cost money have a scenario of their own.
-  const local = registry.all.filter((definition) => definition.runtime !== 'remote' && !MODELS_AND_REELS.includes(definition));
+  const local = registry.all.filter((definition) => definition.runtime !== 'remote' && !MODELS_AND_REELS.includes(definition) && !WORDING.includes(definition));
   check('nodes: every registered node is exercised', local.every((d) => covered.has(d.id)), local.filter((d) => !covered.has(d.id)).map((d) => d.id));
   await p.save(graph);
   const { status, jobs, state } = await p.run();
@@ -1071,6 +1129,7 @@ await Promise.all([
   scenario('proxy', () => proxies()),
   scenario('remotion', (p) => remotion(p)),
   scenario('vision', (p) => visionAndReels(p)),
+  scenario('text', (p) => wording(p)),
   ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!))] : []),
 ]);
 await mock?.stop();

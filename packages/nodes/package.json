@@ -3,8 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "typecheck": "tsc -p ." },
-  "dependencies": { "@remppeg/node-sdk": "workspace:*", "zod": "catalog:" },
-  "devDependencies": { "@types/bun": "catalog:", "typescript": "catalog:" }
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@remppeg/node-sdk": "workspace:*",
+    "countries-list": "3.4.1",
+    "flag-icons": "7.10.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
 }
