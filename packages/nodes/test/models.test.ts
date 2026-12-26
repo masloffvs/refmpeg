@@ -1,7 +1,10 @@
 import { expect, test } from 'bun:test';
 import { createRegistry, nodeIssues, sourcePorts, targetPorts, type AnyNodeDefinition, type Graph } from '@remppeg/node-sdk';
 import catalog from '../../../scripts/models/catalog.json' with { type: 'json' };
-import { buildInput, defineModel, falSource, readModel, readOutput, registry, replicateSource } from '../src/index.ts';
+import {
+  buildInput, defineModel, falSource, hubMappings, huggingFaceModel, pickProvider, readModel, readOutput, registry,
+  replicateSource,
+} from '../src/index.ts';
 
 const nanoBanana = registry.get('ai.nano-banana')!;
 const fal = (id: string) => readModel(falSource(catalog.fal.find((entry) => entry.endpoint_id === id)!)!);
@@ -75,6 +78,30 @@ test('answers of every shape are read', () => {
   const whisper = read(replicate('openai/whisper'), { transcription: 'hi', segments: [{ id: 0 }], srt_file: null });
   expect(whisper).toEqual({ transcription: 'hi', segments: '[{"id":0}]' });
   expect(read(replicate('openai/whisper'), null)).toEqual({});
+});
+
+test('a Hugging Face node follows from the task of the model', () => {
+  for (const { id, pipeline_tag } of catalog.hub) {
+    const node = defineModel(huggingFaceModel(id, pipeline_tag));
+    expect(node.id).toBe(`huggingface:${id}`);
+    expect(node.paramsSchema.safeParse(node.defaults).success).toBe(true);
+    expect(node.params.account!.control).toMatchObject({ type: 'account', provider: 'huggingface' });
+  }
+  const manifest = huggingFaceModel('a/b', 'image-to-video');
+  expect(handles(defineModel(manifest))).toEqual({ in: ['image'], out: ['video:video'] });
+  const { defaults } = defineModel(manifest);
+  const picture = { path: 'a' };
+  expect(buildInput(manifest, { image: picture }, defaults)).toEqual({ image: picture });
+  expect(buildInput(manifest, { image: picture }, { ...defaults, extra: '{"fps":8}' }).extra).toEqual({ fps: 8 });
+});
+
+test('a model goes to a provider that queues, if one has it', () => {
+  const [flux, , voice] = catalog.hub;
+  expect(pickProvider(hubMappings(flux!.inferenceProviderMapping), 'text-to-image')?.provider).toBe('fal-ai');
+  // The same list as an object, which is how the Hub describes a single model.
+  const asObject = Object.fromEntries(voice!.inferenceProviderMapping.map(({ provider, ...rest }) => [provider, rest]));
+  expect(pickProvider(hubMappings(asObject), 'text-to-speech')?.providerId).toBe('fal-ai/voice');
+  expect(pickProvider(hubMappings(catalog.hub.at(-1)!.inferenceProviderMapping), 'text-to-image')).toBeNull();
 });
 
 test('a node that costs money does not run without an account', () => {

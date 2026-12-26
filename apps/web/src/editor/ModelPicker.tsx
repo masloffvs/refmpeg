@@ -10,15 +10,18 @@ import { Dialog } from '../ui/overlays.tsx';
 const PROVIDERS = [
   { id: 'fal', label: 'fal.ai' },
   { id: 'replicate', label: 'Replicate' },
+  { id: 'huggingface', label: 'Hugging Face' },
 ] as const;
 type Provider = (typeof PROVIDERS)[number]['id'];
 
 /** Accepts what people paste: a page of the model or its name. */
 function exactModel(text: string): { provider: Provider | null; model: string } | null {
-  const url = /^(?:https?:\/\/)?(?:www\.)?(fal\.ai\/models|replicate\.com)\/([^?#\s]+)/.exec(text.trim());
+  const url = /^(?:https?:\/\/)?(?:www\.)?(fal\.ai\/models|replicate\.com|huggingface\.co)\/([^?#\s]+)/.exec(text.trim());
   if (url) {
     const path = url[2]!.replace(/\/+$/, '');
-    if (url[1] === 'replicate.com') return { provider: 'replicate', model: path.split('/').slice(0, 2).join('/') };
+    const name = path.split('/').slice(0, 2).join('/');
+    if (url[1] === 'replicate.com') return { provider: 'replicate', model: name };
+    if (url[1] === 'huggingface.co') return { provider: 'huggingface', model: name };
     return { provider: 'fal', model: path.replace(/\/(api|playground|examples)$/, '') };
   }
   return /^[\w.-]+(\/[\w.-]+)+$/.test(text.trim()) ? { provider: null, model: text.trim() } : null;
@@ -32,10 +35,8 @@ export function ModelPicker() {
 function PickerDialog({ picker }: { picker: Picker }) {
   const accounts = useEditor((state) => state.accounts);
   // The catalogue that can already be used comes first.
-  const [provider, setProvider] = useState<Provider>(() =>
-    !accounts.some((account) => account.provider === 'fal') && accounts.some((account) => account.provider === 'replicate')
-      ? 'replicate'
-      : 'fal',
+  const [provider, setProvider] = useState<Provider>(
+    () => PROVIDERS.find(({ id }) => accounts.some((account) => account.provider === id))?.id ?? 'fal',
   );
   const [text, setText] = useState('');
   const [found, setFound] = useState<{ key: string; models: CatalogModelDTO[]; error: string | null } | null>(null);

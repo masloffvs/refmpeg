@@ -108,6 +108,7 @@ export const PROVIDERS = {
   gemini: { label: 'Google Gemini', keys: 'https://aistudio.google.com/apikey' },
   openai: { label: 'OpenAI', keys: 'https://platform.openai.com/api-keys' },
   replicate: { label: 'Replicate', keys: 'https://replicate.com/account/api-tokens' },
+  huggingface: { label: 'Hugging Face', keys: 'https://huggingface.co/settings/tokens' },
   elevenlabs: { label: 'ElevenLabs', keys: 'https://elevenlabs.io/app/settings/api-keys' },
   other: { label: 'Другой сервис', keys: null },
 } as const satisfies Record<string, { label: string; keys: string | null }>;
@@ -139,7 +140,7 @@ export interface KeyAccountDTO {
 /* ── Catalogues of neural networks ───────────────────────────────────────── */
 
 export interface CatalogModelDTO {
-  provider: 'fal' | 'replicate';
+  provider: 'fal' | 'replicate' | 'huggingface';
   /** The name at the provider, e.g. `fal-ai/flux/dev`. */
   model: string;
   title: string;
@@ -147,7 +148,7 @@ export interface CatalogModelDTO {
   category: string;
   imageUrl: string | null;
 }
-const catalogProvider = z.enum(['fal', 'replicate']);
+const catalogProvider = z.enum(['fal', 'replicate', 'huggingface']);
 export const searchCatalogSchema = z.object({ provider: catalogProvider, query: z.string().trim().max(200).default('') });
 export const addModelSchema = z
   .object({ provider: catalogProvider, model: z.string().trim().max(200).regex(/^[\w.-]+(\/[\w.-]+)+$/, 'Нужно имя вида автор/модель') })

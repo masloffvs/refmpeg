@@ -1,17 +1,32 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { KeyError, NoKeyError, redis, reopenKey, withKey, type Fetch, type JobRow } from '@remppeg/infra';
+import { fetchOfAccount, KeyError, NoKeyError, redis, reopenKey, withKey, type Fetch, type JobRow } from '@remppeg/infra';
 import {
   NodeError, type MediaFile, type MediaInfo, type MediaKind, type ModelCall, type ProcessingContext,
 } from '@remppeg/node-sdk';
 import { MIME } from './artifacts.ts';
 import { probe } from './ffmpeg-runner.ts';
-import { fal, inlineImages, ModelError, replicate, runGemini, type Access, type QueuedProvider } from './providers.ts';
+import { pollHuggingFace, sendHuggingFace } from './huggingface.ts';
+import {
+  fal, inlineFile, inlineImages, ModelError, replicate, runGemini, type Access, type Progress, type QueuedProvider, type Sent,
+} from './providers.ts';
 
-/** A request the provider has accepted. Kept in Redis, so that a retry does not pay for it again. */
+/** A request that has been sent. Kept in Redis, so that a retry does not pay for it again. */
 interface Ticket {
+  /** Empty while nothing to ask about has come back, and for providers that answer at once. */
   id: string;
   keyId: string;
   jobId: string;
+  /** The result of a provider that answers at once, if it is small enough to keep. */
+  answer?: unknown;
+}
+
+/** How one provider is talked to. */
+interface Service {
+  label: string;
+  prepare(call: ModelCall, access: Access): Promise<any>;
+  send(call: ModelCall, input: any, access: Access): Promise<Sent>;
+  poll(call: ModelCall, id: string, access: Access): Promise<Progress>;
+  cancel(call: ModelCall, id: string, access: Access): Promise<unknown>;
 }
 
 const REMEMBER = 24 * 3600;
@@ -21,6 +36,7 @@ const PATIENCE = 2 * 3600_000;
 const OUTAGE = 5 * 60_000;
 /** A key over its rate limit is worth waiting for; one without money is not. */
 const RATE_LIMIT_WAIT = 2 * 60_000;
+const KEPT_ANSWER = 200_000;
 
 const isFile = (value: unknown): value is MediaFile =>
   typeof value === 'object' && value !== null && 'path' in value && 'hash' in value && 'info' in value;
@@ -48,6 +64,39 @@ const extensionOf = (type: string, url: string) =>
   EXTENSION[type.split(';')[0]!.trim().replace('audio/x-wav', 'audio/wav').replace('audio/mp3', 'audio/mpeg')] ??
   /\.[a-z0-9]{2,5}$/i.exec(url.startsWith('data:') ? '' : (URL.parse(url)?.pathname ?? ''))?.[0].toLowerCase() ??
   '.bin';
+
+const queued = (provider: QueuedProvider): Service => ({
+  label: provider.label,
+  prepare: (call, access) => replaceFiles(call.input, (file) => provider.upload(file, access)),
+  send: async (call, input, access) => ({ id: await provider.submit(call, input, access) }),
+  poll: (call, id, access) => provider.poll(call, id, access),
+  cancel: (call, id, access) => provider.cancel(call, id, access),
+});
+
+const SERVICES: Record<ModelCall['provider'], Service> = {
+  fal: queued(fal),
+  replicate: queued(replicate),
+  huggingface: {
+    label: 'Hugging Face',
+    // Files travel inside the request.
+    prepare: (call) =>
+      replaceFiles(call.input, async (file) => {
+        const { mime_type, data } = await inlineFile(file);
+        return `data:${mime_type};base64,${data}`;
+      }),
+    send: sendHuggingFace,
+    poll: (call, id, access) => pollHuggingFace(call.version!, id, access),
+    // The router has no way to stop what it has passed on.
+    cancel: async () => {},
+  },
+  gemini: {
+    label: 'Gemini',
+    prepare: (call) => inlineImages(call.input),
+    send: async (call, input, access) => ({ answer: await runGemini(call, input, access) }),
+    poll: async () => ({ state: 'running', percent: null }),
+    cancel: async () => {},
+  },
+};
 
 interface Options {
   job: Pick<JobRow, 'id' | 'force'>;
@@ -81,17 +130,7 @@ export function remoteCalls({ job, inputHash, signal, tempFile, report }: Option
     }
   }
 
-  async function submit(provider: QueuedProvider, call: ModelCall): Promise<Ticket> {
-    return patiently(call.accountId, async (access) => {
-      const input = await replaceFiles(call.input, (file) => provider.upload(file, access));
-      signal.throwIfAborted();
-      const ticket = { id: await provider.submit(call, input, access), keyId: access.keyId, jobId: job.id };
-      await redis.set(memory, JSON.stringify(ticket), 'EX', REMEMBER);
-      return ticket;
-    });
-  }
-
-  async function follow(provider: QueuedProvider, call: ModelCall, ticket: Ticket, access: Access): Promise<unknown> {
+  async function follow(provider: Service, call: ModelCall, ticket: Ticket, access: Access): Promise<unknown> {
     const started = Date.now();
     let reached = started;
     for (;;) {
@@ -123,41 +162,62 @@ export function remoteCalls({ job, inputHash, signal, tempFile, report }: Option
     return ticket && job.force && ticket.jobId !== job.id ? null : ticket;
   }
 
+  const remember = (ticket: Ticket) => redis.set(memory, JSON.stringify(ticket), 'EX', REMEMBER);
+
+  async function send(service: Service, call: ModelCall): Promise<Sent & { keyId: string }> {
+    return patiently(call.accountId, async (access) => {
+      fetchFile = access.fetch;
+      const input = await service.prepare(call, access);
+      signal.throwIfAborted();
+      // Written down before the request leaves: a worker that dies now must not send it again.
+      const mine = { id: '', keyId: access.keyId, jobId: job.id };
+      await remember(mine);
+      try {
+        const sent = await service.send(call, input, access);
+        if ('id' in sent) await remember({ ...mine, id: sent.id });
+        else if (JSON.stringify(sent.answer).length < KEPT_ANSWER) await remember({ ...mine, answer: sent.answer });
+        return { ...sent, keyId: access.keyId };
+      } catch (error) {
+        // A key that was turned down has not paid for anything.
+        if (error instanceof KeyError) await redis.del(memory);
+        throw error;
+      }
+    });
+  }
+
   return {
     async callModel(call) {
-      if (call.provider === 'gemini') {
-        // There is no ticket to come back with, only the knowledge that this job has already asked.
-        if ((await recall())?.jobId === job.id) {
-          throw new NodeError('Сбой после отправки запроса в Gemini. Он мог быть оплачен, поэтому сам не повторяю: запустите ещё раз');
-        }
-        return patiently(call.accountId, async (access) => {
-          fetchFile = access.fetch;
-          const input = await inlineImages(call.input);
-          signal.throwIfAborted();
-          await redis.set(memory, JSON.stringify({ id: '', keyId: access.keyId, jobId: job.id } satisfies Ticket), 'EX', REMEMBER);
-          try {
-            return await runGemini(call, input, access);
-          } catch (error) {
-            // A key that was turned down has not paid for anything.
-            if (error instanceof KeyError) await redis.del(memory);
-            throw error;
+      const service = SERVICES[call.provider];
+      let ticket = await recall();
+      if (ticket && !ticket.id) {
+        if (ticket.jobId === job.id) {
+          if (ticket.answer === undefined) {
+            throw new NodeError(`Сбой после отправки запроса в ${service.label}. Он мог быть оплачен, поэтому сам не повторяю: запустите ещё раз`);
           }
-        });
+          fetchFile = await fetchOfAccount(call.accountId);
+          return ticket.answer;
+        }
+        ticket = null;
       }
-      const provider = call.provider === 'fal' ? fal : replicate;
-      const ticket = (await recall()) ?? (await submit(provider, call));
-      const access = await reopenKey(ticket.keyId).catch(async (error) => {
+      if (!ticket) {
+        const sent = await send(service, call);
+        if ('answer' in sent) return sent.answer;
+        ticket = { id: sent.id, keyId: sent.keyId, jobId: job.id };
+      }
+
+      const { id, keyId } = ticket;
+      const access = await reopenKey(keyId).catch(async (error) => {
         // The key is deleted, so the result is out of reach: the next run has to ask anew.
         if (error instanceof NodeError) await redis.del(memory);
         throw error;
       });
       fetchFile = access.fetch;
       try {
-        return await follow(provider, call, ticket, access);
+        return await follow(service, call, { ...ticket, id }, access);
       } catch (error) {
         if (signal.aborted) {
           await redis.del(memory);
-          await provider.cancel(call, ticket.id, access).catch(() => {});
+          await service.cancel(call, id, access).catch(() => {});
         }
         throw error;
       }

@@ -63,6 +63,7 @@ const CHECKS: Record<ProviderId, ((key: string) => [url: string, headers: Record
   gemini: (key) => ['https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', { 'x-goog-api-key': key }],
   openai: (key) => ['https://api.openai.com/v1/models', { authorization: `Bearer ${key}` }],
   replicate: (key) => ['https://api.replicate.com/v1/account', { authorization: `Bearer ${key}` }],
+  huggingface: (key) => ['https://huggingface.co/api/whoami-v2', { authorization: `Bearer ${key}` }],
   elevenlabs: (key) => ['https://api.elevenlabs.io/v1/models', { 'xi-api-key': key }],
   other: null,
 };

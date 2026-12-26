@@ -1,6 +1,6 @@
 import type { MediaKind, PortKind } from '@remppeg/node-sdk';
 
-export type CatalogProvider = 'fal' | 'replicate';
+export type CatalogProvider = 'fal' | 'replicate' | 'huggingface';
 
 interface FieldBase {
   /** Unique inside the model; becomes the name of a param or a port. */
@@ -41,7 +41,7 @@ export interface ModelManifest {
   type: string;
   provider: CatalogProvider;
   model: string;
-  /** Replicate only: community models run by version, official ones by name. */
+  /** Replicate: community models run by version, official ones by name. Hugging Face: the task. */
   version: string | null;
   title: string;
   description: string;
@@ -50,4 +50,4 @@ export interface ModelManifest {
 }
 
 export const modelType = (provider: CatalogProvider, model: string) => `${provider}:${model}`;
-export const isModelType = (type: string) => /^(fal|replicate):/.test(type);
+export const isModelType = (type: string) => /^(fal|replicate|huggingface):/.test(type);

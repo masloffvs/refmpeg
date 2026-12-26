@@ -13,6 +13,9 @@ export type Progress = { state: 'running'; percent: number | null } | { state: '
 /** The model itself said no: asking again about the same request will not change the answer. */
 export class ModelError extends NodeError {}
 
+/** What sending gives: the result at once, or the id to ask about it with. */
+export type Sent = { id: string } | { answer: unknown };
+
 /** A provider that takes a request, hands out a ticket and is asked about it until it is done. */
 export interface QueuedProvider {
   label: string;
@@ -29,14 +32,18 @@ const minutes = (count: number) => AbortSignal.timeout(count * 60_000);
 
 /** JSON of a successful answer. A refused key is a `KeyError`, so that the next one gets its turn. */
 async function answer(label: string, response: Response): Promise<any> {
-  const body = await response.text();
-  if (response.ok) {
-    try {
-      return JSON.parse(body);
-    } catch {
-      throw new Error(`${label} прислал не JSON`);
-    }
+  await check(label, response);
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(`${label} прислал не JSON`);
   }
+}
+
+/** Throws if the request was refused. */
+export async function check(label: string, response: Response): Promise<void> {
+  if (response.ok) return;
+  const body = await response.text();
   const refused = keyErrorFrom(response.status, body, response.headers.get('retry-after'));
   if (refused) throw refused;
   const message = `${label}: ${refusalText(response.status, body)}`;
@@ -45,9 +52,13 @@ async function answer(label: string, response: Response): Promise<any> {
 }
 
 /** A request that costs money must not be repeated blindly when nobody knows whether it arrived. */
-async function pay(label: string, request: () => Promise<Response>): Promise<any> {
+export async function pay(
+  label: string,
+  request: () => Promise<Response>,
+  read: (response: Response) => Promise<any> = (response) => answer(label, response),
+): Promise<any> {
   try {
-    return await answer(label, await request());
+    return await read(await request());
   } catch (error) {
     if (error instanceof KeyError || error instanceof NodeError) throw error;
     const reason = error instanceof Error ? error.message : String(error);
@@ -58,12 +69,12 @@ async function pay(label: string, request: () => Promise<Response>): Promise<any
 }
 
 /** Models print their progress as `37%|███`. */
-const percentIn = (logs: string): number | null => {
+export const percentIn = (logs: string): number | null => {
   const last = [...logs.matchAll(/(\d{1,3})(?:\.\d+)?%/g)].at(-1)?.[1];
   return last === undefined ? null : Math.min(100, Number(last));
 };
 
-const json = (headers: Record<string, string>, body: unknown): RequestInit => ({
+export const json = (headers: Record<string, string>, body: unknown): RequestInit => ({
   method: 'POST',
   headers: { ...headers, 'content-type': 'application/json' },
   body: JSON.stringify(body),
@@ -180,16 +191,16 @@ export async function runGemini(call: ModelCall, input: Record<string, unknown>,
   };
 }
 
+/** A file as a part of a request, for providers that take no links. */
+export const inlineFile = async (file: MediaFile) => ({
+  mime_type: mimeOf(file.path),
+  data: Buffer.from(await Bun.file(file.path).arrayBuffer()).toString('base64'),
+});
+
 /** Gemini takes files inside the request: `{type, image: file}` becomes `{type, mime_type, data}`. */
 export const inlineImages = (input: Record<string, unknown>) =>
   Promise.all(
     (input.input as Record<string, unknown>[]).map(async ({ image, ...part }) =>
-      image === undefined
-        ? part
-        : {
-            ...part,
-            mime_type: mimeOf((image as MediaFile).path),
-            data: Buffer.from(await Bun.file((image as MediaFile).path).arrayBuffer()).toString('base64'),
-          },
+      image === undefined ? part : { ...part, ...(await inlineFile(image as MediaFile)) },
     ),
   ).then((parts) => ({ ...input, input: parts }));

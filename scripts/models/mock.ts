@@ -8,6 +8,7 @@ import { fixture } from '../fixture.ts';
 export interface MockEvent {
   event: 'ready' | 'submit' | 'upload' | 'initiate' | 'cancel' | 'refused' | 'limited' | 'outage' | 'flaky';
   provider?: string;
+  route?: string;
   model?: string;
   id?: string;
   key?: string;

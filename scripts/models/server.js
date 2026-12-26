@@ -158,6 +158,86 @@ Bun.serve({
       return found ? json(found) : json({ detail: 'The requested resource could not be found.' }, 404);
     }
 
+    if (host === 'huggingface.co' && path.startsWith('api/models')) {
+      // The real one lists providers as an array in a search and as an object for one model.
+      const id = path.slice('api/models/'.length);
+      if (!id) {
+        const query = (url.searchParams.get('search') ?? '').toLowerCase();
+        return json(CATALOG.hub.filter((model) => model.id.toLowerCase().includes(query)));
+      }
+      const found = CATALOG.hub.find((model) => model.id === id);
+      if (!found) return json({ error: 'Invalid username or password.' }, 401);
+      const mapping = Object.fromEntries(found.inferenceProviderMapping.map(({ provider, ...rest }) => [provider, rest]));
+      return json({ ...found, inferenceProviderMapping: mapping });
+    }
+    if (host === 'router.huggingface.co') {
+      const [route, ...more] = rest.slice(0);
+      const inner = more.join('/');
+      const said = (input, model) => say({ event: 'submit', provider: 'hf', route, model, input, key: key.slice(0, 8) });
+      const queued = (model, prompt) => {
+        const id = crypto.randomUUID();
+        requests.set(id, { model, polls: 0, prompt });
+        return id;
+      };
+      const short = (value) => (typeof value === 'string' && value.length > 80 ? value.slice(0, 80) : value);
+      const shorten = (input) => Object.fromEntries(Object.entries(input).map(([name, value]) => [name, Array.isArray(value) ? value.map(short) : short(value)]));
+
+      if (route === 'v1') {
+        const { model, messages, ...settings } = await request.json();
+        said({ ...settings, messages: messages.map(({ role, content }) => ({ role, content: Array.isArray(content) ? content.map((part) => (part.image_url ? { type: part.type, url: short(part.image_url.url) } : part)) : content })) }, model);
+        return json({ choices: [{ message: { role: 'assistant', content: 'I see a test card' } }] });
+      }
+      if (route === 'fal-ai') {
+        const known = /^(.+)\/requests\/([\w-]+)(\/status)?$/.exec(inner);
+        if (known) {
+          const entry = requests.get(known[2]);
+          if (url.searchParams.get('_subdomain') !== 'queue') return json({ detail: 'not the queue' }, 404);
+          if (!known[3]) return json({ images: [{ url: link('one.png') }] });
+          return step(entry) === 'done' ? json({ status: 'COMPLETED', logs: [] }) : json({ status: 'IN_PROGRESS', logs: [] }, 202);
+        }
+        const input = await request.json();
+        said(shorten(input), inner);
+        if (url.searchParams.get('_subdomain') !== 'queue') return json({ audio: { url: link('voice.mp3') } });
+        const app = inner.split('/').slice(0, 2).join('/');
+        const id = queued(inner, String(input.prompt));
+        return json({ request_id: id, status: 'IN_QUEUE', response_url: `https://queue.fal.run/${app}/requests/${id}` });
+      }
+      if (route === 'wavespeed') {
+        const known = /^api\/v3\/predictions\/([\w-]+)\/result$/.exec(inner);
+        if (known) {
+          const entry = requests.get(known[1]);
+          return json({ data: step(entry) === 'done' ? { status: 'completed', outputs: [link('clip.mp4')] } : { status: 'processing', outputs: [] } });
+        }
+        const input = await request.json();
+        said(shorten(input), inner.replace('api/v3/', ''));
+        const id = queued(inner, String(input.prompt));
+        return json({ data: { id, urls: { get: `https://api.wavespeed.ai/api/v3/predictions/${id}/result` } } });
+      }
+      if (route === 'replicate') {
+        const known = /^v1\/predictions\/([\w-]+)$/.exec(inner);
+        if (known && request.method === 'GET') {
+          return json(step(requests.get(known[1])) === 'done' ? { status: 'succeeded', output: link('voice.mp3') } : { status: 'processing' });
+        }
+        const body = await request.json();
+        said({ ...body.input, version: body.version, prefer: request.headers.get('prefer') }, inner);
+        // Slower than the request is held open for.
+        if (String(body.input.text).includes('slow')) return json({ id: queued(inner, ''), status: 'processing' }, 201);
+        return json({ id: crypto.randomUUID(), status: 'succeeded', output: link('voice.mp3') }, 201);
+      }
+      if (route === 'hf-inference') {
+        const model = inner.replace('models/', '');
+        const type = request.headers.get('content-type');
+        if (!type.includes('json')) {
+          said({ type, size: (await request.arrayBuffer()).byteLength }, model);
+          return json({ text: 'spoken words', chunks: [{ text: 'spoken words', timestamp: [0, 1] }] });
+        }
+        const input = await request.json();
+        said(input, model);
+        if (model.includes('Translator')) return json([{ translation_text: 'bonjour' }]);
+        return new Response(Buffer.from(MEDIA['two.png'], 'base64'), { headers: { 'content-type': 'image/png' } });
+      }
+    }
+
     if (host === 'generativelanguage.googleapis.com') {
       if (path === 'v1beta/models') return json({ models: [] });
       const { model, input, response_format } = await request.json();

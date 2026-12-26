@@ -390,9 +390,9 @@ async function uploads(p: Project, tone: File) {
 
 async function keystore() {
   const accounts = await Promise.all(
-    ['A', 'B'].map((name) => http<KeyAccountDTO>('POST', '/keystore', { provider: 'other', name: `e2e ${name}` }, 201)),
+    ['A', 'B', 'C'].map((name) => http<KeyAccountDTO>('POST', '/keystore', { provider: 'other', name: `e2e ${name}` }, 201)),
   );
-  const [budget, foreign] = accounts as [KeyAccountDTO, KeyAccountDTO];
+  const [budget, foreign, busy] = accounts as [KeyAccountDTO, KeyAccountDTO, KeyAccountDTO];
   try {
     const secret = (name: string) => `e2e-${name}-${crypto.randomUUID()}`;
     const keys = [secret('one'), secret('two'), secret('three')];
@@ -403,10 +403,12 @@ async function keystore() {
     await http('POST', `/keystore/${foreign.id}/keys`, { key: keys[0] }, 409);
     check('keystore: one key cannot be in two budgets', true);
     await http('POST', `/keystore/${budget.id}/keys`, { key: 'short' }, 400);
+    for (const name of ['first', 'second']) await http('POST', `/keystore/${busy.id}/keys`, { key: secret(name) }, 201);
 
     // Rotation runs in a worker, where the nodes will use it. The names of the keys are printed, not the keys.
     const script = `
-      import { KeyError, sqlClient, withKey } from '@remppeg/infra';
+      import { apiKeys, db, KeyError, sqlClient, withKey } from '@remppeg/infra';
+      import { eq } from 'drizzle-orm';
       const id = '${budget.id}', name = (key) => key.split('-')[1];
       const turns = [];
       for (let i = 0; i < 4; i++) turns.push(await withKey(id, async ({ key }) => name(key)));
@@ -421,13 +423,21 @@ async function keystore() {
       const other = await withKey(id, async () => { throw new Error('not about the key'); }).catch((e) => e.message);
       const after = await withKey(id, async ({ key }) => name(key));
       const empty = await withKey(id, async () => { throw new KeyError('exhausted', 'x'); }).catch((e) => e.name);
-      console.log(JSON.stringify({ turns, parallel, tried, answer, other, after, empty }));
+      // Another request goes through between the refusal and the search for who rests the shortest.
+      let turn = 0;
+      const wait = await withKey('${busy.id}', async () => {
+        if (turn++ === 0) throw new KeyError('rate-limit', 'x', 2);
+        await db.update(apiKeys).set({ restUntil: null }).where(eq(apiKeys.accountId, '${busy.id}'));
+        throw new KeyError('exhausted', 'x');
+      }).catch((e) => e.retryAt && e.retryAt - Date.now());
+      console.log(JSON.stringify({ turns, parallel, tried, answer, other, after, empty, wait }));
       await sqlClient.end();
       process.exit(0);`;
     const run = Bun.spawn(['docker', 'compose', 'exec', '-T', '-w', '/app/apps/worker', 'worker', 'bun', 'run', '-'], { stdin: new Blob([script]), stderr: 'pipe' });
     const output = await new Response(run.stdout).text();
     if ((await run.exited) !== 0) throw new Error(await new Response(run.stderr).text());
-    const seen = JSON.parse(output) as Record<'turns' | 'parallel' | 'tried', string[]> & Record<'answer' | 'other' | 'after' | 'empty', string>;
+    const seen = JSON.parse(output) as Record<'turns' | 'parallel' | 'tried', string[]> & Record<'answer' | 'other' | 'after' | 'empty', string> & { wait: number | null };
+    check('keystore: a rate limit is still waited for when another request clears its mark', seen.wait !== null && seen.wait < 5000, seen.wait);
     check('keystore: keys take turns', seen.turns.join() === 'one,two,three,one', seen.turns);
     check('keystore: simultaneous calls get different keys', new Set(seen.parallel).size === 3, seen.parallel);
     check('keystore: a refused key is replaced by the next one', new Set(seen.tried).size === 3 && seen.answer === seen.tried[2], seen);
@@ -522,7 +532,7 @@ async function proxies() {
 async function models(p: Project, { events }: Mock, picture: File, tone: File) {
   const run = crypto.randomUUID().slice(0, 8);
   const accounts: Record<string, string> = {};
-  const account = async (provider: 'fal' | 'replicate' | 'gemini', ...names: string[]) => {
+  const account = async (provider: 'fal' | 'replicate' | 'gemini' | 'huggingface', ...names: string[]) => {
     const { id } = await http<KeyAccountDTO>('POST', '/keystore', { provider, name: `e2e models ${provider} ${run}` }, 201);
     accounts[provider] = id;
     for (const name of names) await http('POST', `/keystore/${id}/keys`, { key: `${name}-${crypto.randomUUID()}` }, 201);
@@ -530,7 +540,7 @@ async function models(p: Project, { events }: Mock, picture: File, tone: File) {
   const submits = (text: string) => events.filter((e) => e.event === 'submit' && JSON.stringify(e.input).includes(text));
   try {
     // The key without money is the older one, so it is asked first.
-    await Promise.all([account('fal', 'fal-poor', 'fal-rich'), account('replicate', 'rep-only'), account('gemini', 'gem-only')]);
+    await Promise.all([account('fal', 'fal-poor', 'fal-rich'), account('replicate', 'rep-only'), account('gemini', 'gem-only'), account('huggingface', 'hf-only')]);
 
     const found = await http<CatalogModelDTO[]>('GET', '/catalog?provider=fal&query=kling');
     check('models: the catalogue of fal is searched', found.length === 1 && found[0]!.model.includes('kling'), found);
@@ -625,6 +635,8 @@ async function models(p: Project, { events }: Mock, picture: File, tone: File) {
     check('money: an unexpected file is not lost', error('mismatch').includes('видео') && error('mismatch').includes('https://files.mock/clip.mp4'), error('mismatch'));
     check('money: without an account nothing starts', bad.issues.some((issue) => issue.nodeId === 'unpaid') && !bad.jobs.some((job) => job.nodeId === 'unpaid'), bad.issues);
 
+    await huggingFace(p, events, pic, run, accounts);
+
     await p.save(build(pic, node('f', EDIT, { prompt: `forever ${run} a` }, { 'in:image_urls.1': 'pic.image' }), node('r', FLUX, { prompt: `forever ${run} b` })));
     const { runId } = await p.start();
     await p.until('both requests', () => submits(`forever ${run}`).length === 2);
@@ -636,6 +648,52 @@ async function models(p: Project, { events }: Mock, picture: File, tone: File) {
   } finally {
     await Promise.all(Object.values(accounts).map((id) => http('DELETE', `/keystore/${id}`, undefined, 204)));
   }
+}
+
+/** Hugging Face: one token, and the request goes out in the format of whoever runs the model. */
+async function huggingFace(p: Project, events: Mock['events'], pic: Spec, run: string, accounts: Record<string, string>) {
+  const found = await http<CatalogModelDTO[]>('GET', '/catalog?provider=huggingface&query=');
+  check('hugging face: the catalogue lists only what can be run', found.length === 8 && !found.some((model) => model.model === 'mock/Asleep'), found);
+  await http('POST', '/models', { provider: 'huggingface', model: 'mock/Asleep' }, 422);
+  await http('POST', '/models', { provider: 'huggingface', model: 'mock/nothing' }, 422);
+  const manifests = await Promise.all(found.map(({ model }) => http<ModelManifest>('POST', '/models', { provider: 'huggingface', model })));
+  const node = (id: string, model: string, params: object, links: Record<string, string> = {}): Spec => {
+    const definition = defineModel(manifests.find((manifest) => manifest.model === model)!);
+    return [id, definition.id, { ...definition.defaults, account: accounts.huggingface, ...params }, links];
+  };
+  // A new volume every time, or the recognised speech would come from the cache.
+  const tone: Spec = ['tone', 'audio.volume', { gain: -1 - Math.random() * 5 }, { 'in:audio': 'voice.audio' }];
+  await p.save(build(
+    pic,
+    node('flux', 'black-forest-labs/FLUX.1-dev', { prompt: `hf-flux ${run}`, width: 512, height: 256 }),
+    node('wave', 'mock/Wave-Video', { prompt: `hf-wave ${run}` }, { 'in:image': 'pic.image' }),
+    node('voice', 'mock/Fal-Voice', { text: `hf-voice ${run}` }),
+    node('quick', 'mock/Replicate-Voice', { text: `hf-quick ${run}` }),
+    node('slow', 'mock/Replicate-Voice', { text: `hf-slow ${run}` }),
+    node('paint', 'mock/Own-Painter', { prompt: `hf-paint ${run}` }),
+    tone,
+    node('heard', 'openai/whisper-large-v3', {}, { 'in:audio': 'tone.audio' }),
+    node('french', 'mock/Translator', { text: `hf-hello ${run}` }),
+    node('seen', 'mock/Seeing-LLM', { prompt: `hf-look ${run}`, max_tokens: 50 }, { 'in:image': 'pic.image' }),
+  ));
+  const { jobs, state } = await p.run();
+  const failed = jobs.filter((job) => job.status !== 'completed').map((job) => [job.nodeId, job.error]);
+  const value = (id: string, name: string) => {
+    const artifact = state[id]?.outputs?.[name];
+    return artifact && 'value' in artifact ? artifact.value : undefined;
+  };
+  const kinds = [['flux', 'image'], ['wave', 'video'], ['voice', 'audio'], ['quick', 'audio'], ['slow', 'audio'], ['paint', 'image']] as const;
+  check('hugging face: every provider gives its files back', kinds.every(([id, name]) => state[id]?.outputs?.[name]?.kind === name), failed);
+  check('hugging face: text comes from speech, translation and chat', value('heard', 'text') === 'spoken words' && value('french', 'text') === 'bonjour' && value('seen', 'text') === 'I see a test card', [failed, state.heard, state.french, state.seen]);
+
+  const sent = (text: string) => events.filter((e) => e.provider === 'hf' && JSON.stringify(e.input).includes(text));
+  const of = (model: string) => events.find((e) => e.provider === 'hf' && e.model === model);
+  check('hugging face: fal is preferred and gets its own field names', sent(`hf-flux ${run}`)[0]?.route === 'fal-ai' && sent(`hf-flux ${run}`)[0]?.input.image_size?.width === 512, sent(`hf-flux ${run}`));
+  check('hugging face: WaveSpeed gets the picture as base64', /^iVBOR/.test(sent(`hf-wave ${run}`)[0]?.input.image), sent(`hf-wave ${run}`));
+  check('hugging face: Replicate is asked to wait, by version', sent(`hf-quick ${run}`)[0]?.input.prefer === 'wait' && sent(`hf-quick ${run}`)[0]?.input.version === '0123abcd', sent(`hf-quick ${run}`));
+  check('hugging face: speech is uploaded as it is', of('openai/whisper-large-v3')?.input.type.startsWith('audio/') && of('openai/whisper-large-v3')!.input.size > 1000, of('openai/whisper-large-v3'));
+  check('hugging face: chat gets the picture and the settings', sent(`hf-look ${run}`)[0]?.input.max_tokens === 50 && sent(`hf-look ${run}`)[0]?.input.messages[0].content[1].url.startsWith('data:image/png'), sent(`hf-look ${run}`));
+  check('money: hugging face is asked once per node', ['flux', 'wave', 'voice', 'quick', 'slow', 'paint', 'hello', 'look'].every((name) => sent(`hf-${name} ${run}`).length === 1) && events.filter((e) => e.provider === 'hf').every((e) => e.key === 'hf-only-'), events.filter((e) => e.provider === 'hf').map((e) => e.model));
 }
 
 async function gateway(p: Project, picture: File) {

@@ -151,7 +151,7 @@ try {
       await page.reload();
       await node('Color Grade').waitFor();
       await page.keyboard.press('Tab');
-      await page.getByRole('button', { name: 'Модели fal.ai и Replicate' }).click();
+      await page.getByRole('button', { name: 'Модели из каталогов' }).click();
       const picker = page.getByRole('dialog');
       await picker.getByLabel('Найти модель').fill('seedance');
       await picker.getByRole('listitem').filter({ hasText: 'bytedance/seedance-2.6/text-to-video' }).waitFor();

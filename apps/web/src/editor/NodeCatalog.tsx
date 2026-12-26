@@ -12,10 +12,10 @@ export const NODE_MIME = 'application/x-remppeg-node';
 const BROWSE: { id: string; meta: NodeMeta } = {
   id: 'browse-models',
   meta: {
-    title: 'Модели fal.ai и Replicate…',
+    title: 'Модели из каталогов…',
     category: 'ai',
     icon: 'material-symbols:neurology-outline-rounded',
-    description: 'Поиск по каталогам: любая модель становится нодой',
+    description: 'fal.ai, Replicate и Hugging Face: любая модель становится нодой',
   },
 };
 

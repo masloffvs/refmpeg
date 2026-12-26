@@ -71,6 +71,13 @@ export async function fetchFor(account: KeyAccountRow): Promise<Fetch> {
   return proxy ? fetchVia(proxy) : directFetch;
 }
 
+/** How requests of this account go out, for those that need no key. */
+export async function fetchOfAccount(accountId: string): Promise<Fetch> {
+  const [account] = await db.select().from(keyAccounts).where(eq(keyAccounts.id, accountId));
+  if (!account) throw new NodeError('Аккаунт с ключами удалён, выберите другой');
+  return fetchFor(account);
+}
+
 /** Tries the proxy again and remembers how it went. */
 export async function refreshProxy(account: KeyAccountRow): Promise<void> {
   const result = await openProxy(account)
@@ -100,8 +107,11 @@ export async function addKey(accountId: string, provider: ProviderId, secret: st
   return row ?? null;
 }
 
+const restSeconds = (error: KeyError) =>
+  error.reason === 'exhausted' ? EXHAUSTED_REST : Math.min(error.retryAfter ?? RATE_LIMIT_REST, 3600);
+
 async function markRefused(id: string, error: KeyError): Promise<void> {
-  const rest = error.reason === 'exhausted' ? EXHAUSTED_REST : Math.min(error.retryAfter ?? RATE_LIMIT_REST, 3600);
+  const rest = restSeconds(error);
   await db
     .update(apiKeys)
     .set({
@@ -196,6 +206,8 @@ export async function reopenKey(keyId: string): Promise<KeyAccess> {
 export async function withKey<T>(accountId: string, call: (access: KeyAccess) => Promise<T>): Promise<T> {
   const tried: string[] = [];
   let last: KeyError | null = null;
+  // Kept here too: a request that goes through at the same time clears the mark on the key.
+  let limitedUntil: Date | null = null;
   for (;;) {
     const { account, key } = await lease(accountId, tried);
     if (!key) {
@@ -208,7 +220,7 @@ export async function withKey<T>(accountId: string, call: (access: KeyAccess) =>
         .limit(1);
       throw new NoKeyError(
         `В аккаунте «${name}» нет свободных ключей${last ? `: ${last.message.toLowerCase()}` : ''}`,
-        resting?.until ?? null,
+        [resting?.until, limitedUntil].filter((date) => date != null).sort((a, b) => a.getTime() - b.getTime())[0] ?? null,
       );
     }
     tried.push(key.id);
@@ -219,6 +231,7 @@ export async function withKey<T>(accountId: string, call: (access: KeyAccess) =>
     } catch (error) {
       if (!(error instanceof KeyError)) throw error;
       last = error;
+      if (error.reason === 'rate-limit') limitedUntil ??= new Date(Date.now() + restSeconds(error) * 1000);
       await markRefused(key.id, error);
     }
   }

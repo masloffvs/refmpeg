@@ -2491,5 +2491,121 @@
     }
    }
   }
+ ],
+ "hub": [
+  {
+   "id": "black-forest-labs/FLUX.1-dev",
+   "pipeline_tag": "text-to-image",
+   "inferenceProviderMapping": [
+    {
+     "provider": "replicate",
+     "providerId": "black-forest-labs/flux-dev",
+     "task": "text-to-image",
+     "status": "live"
+    },
+    {
+     "provider": "fal-ai",
+     "providerId": "fal-ai/flux/dev",
+     "task": "text-to-image",
+     "status": "live"
+    }
+   ]
+  },
+  {
+   "id": "mock/Wave-Video",
+   "pipeline_tag": "image-to-video",
+   "inferenceProviderMapping": [
+    {
+     "provider": "wavespeed",
+     "providerId": "wavespeed-ai/wan/i2v",
+     "task": "image-to-video",
+     "status": "live"
+    }
+   ]
+  },
+  {
+   "id": "mock/Fal-Voice",
+   "pipeline_tag": "text-to-speech",
+   "inferenceProviderMapping": [
+    {
+     "provider": "fal-ai",
+     "providerId": "fal-ai/voice",
+     "task": "text-to-speech",
+     "status": "live"
+    }
+   ]
+  },
+  {
+   "id": "mock/Replicate-Voice",
+   "pipeline_tag": "text-to-speech",
+   "inferenceProviderMapping": [
+    {
+     "provider": "replicate",
+     "providerId": "mock/voice:0123abcd",
+     "task": "text-to-speech",
+     "status": "live"
+    }
+   ]
+  },
+  {
+   "id": "mock/Own-Painter",
+   "pipeline_tag": "text-to-image",
+   "inferenceProviderMapping": [
+    {
+     "provider": "hf-inference",
+     "providerId": "mock/Own-Painter",
+     "task": "text-to-image",
+     "status": "live"
+    }
+   ]
+  },
+  {
+   "id": "openai/whisper-large-v3",
+   "pipeline_tag": "automatic-speech-recognition",
+   "inferenceProviderMapping": [
+    {
+     "provider": "hf-inference",
+     "providerId": "openai/whisper-large-v3",
+     "task": "automatic-speech-recognition",
+     "status": "live"
+    }
+   ]
+  },
+  {
+   "id": "mock/Translator",
+   "pipeline_tag": "translation",
+   "inferenceProviderMapping": [
+    {
+     "provider": "hf-inference",
+     "providerId": "mock/Translator",
+     "task": "translation",
+     "status": "live"
+    }
+   ]
+  },
+  {
+   "id": "mock/Seeing-LLM",
+   "pipeline_tag": "image-text-to-text",
+   "inferenceProviderMapping": [
+    {
+     "provider": "together",
+     "providerId": "mock/seeing",
+     "task": "conversational",
+     "status": "live"
+    }
+   ]
+  },
+  {
+   "id": "mock/Asleep",
+   "pipeline_tag": "text-to-image",
+   "inferenceProviderMapping": [
+    {
+     "provider": "fal-ai",
+     "providerId": "fal-ai/asleep",
+     "task": "text-to-image",
+     "status": "error"
+    }
+   ]
+  }
  ]
 }
