@@ -13,6 +13,7 @@ import { describeFile } from './artifacts.ts';
 import { probe, runFFmpeg } from './ffmpeg-runner.ts';
 import { acquireLock } from './lock.ts';
 import { remoteCalls } from './remote.ts';
+import { renderProject } from './remotion.ts';
 
 export const WORKER_NAME = hostname();
 const PUBLISH_EVERY = 150;
@@ -107,6 +108,7 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
         reportProgress: report,
         callModel: remote.callModel,
         download: remote.download,
+        renderProject: (render) => renderProject(render, { signal, tempFile, report }),
         ffprobe: (path) => probe(path, { signal }),
         writeText: async (extension, content) => {
           const path = tempFile(extension);

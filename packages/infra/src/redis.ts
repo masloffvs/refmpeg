@@ -12,8 +12,8 @@ export const QUEUE = 'remppeg';
 export const REMOTE_QUEUE = 'remppeg-remote';
 /** Name of the workers that encode on a video card. */
 export const GPU_WORKER = 'gpu';
-export type QueuePayload = { jobId: string } | { assetId: string };
-export type QueueJobName = 'node.run' | 'asset.ingest';
+export type QueuePayload = { jobId: string } | { assetId: string } | { uploadId: string };
+export type QueueJobName = 'node.run' | 'asset.ingest' | 'remotion.prepare';
 
 const options = {
   connection: redis,

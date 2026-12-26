@@ -192,6 +192,17 @@ export const createAssetSchema = z.object({
   size: z.number().int().positive('Файл пустой').max(MAX_UPLOAD_BYTES, 'Файл больше 5 ГБ'),
 });
 
+/* ── Remotion projects ───────────────────────────────────────────────────── */
+
+/** An uploaded archive on its way to becoming a node. */
+export interface ProjectUploadDTO {
+  state: 'uploading' | 'processing' | 'ready' | 'error';
+  /** Set when ready: the node type. */
+  type?: string | undefined;
+  error?: string | undefined;
+}
+export const createProjectUploadSchema = createAssetSchema;
+
 /* ── Live events ─────────────────────────────────────────────────────────── */
 
 /** Redis Pub/Sub → API → WebSocket. The API adds presigned URLs on the way through. */

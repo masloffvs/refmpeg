@@ -3,7 +3,7 @@ import {
   addConnectedNode, addNode, duplicateNodes, removeEdge, removeNodes, setParam, useDefinition, useEditor,
 } from '../store/editor.ts';
 import { run } from '../store/session.ts';
-import { closeMenu, openPicker, useUi } from '../store/ui.ts';
+import { closeMenu, openPicker, openRemotion, useUi } from '../store/ui.ts';
 import { MenuItem, Popup } from '../ui/overlays.tsx';
 import { NodeCatalog } from './NodeCatalog.tsx';
 
@@ -18,6 +18,10 @@ export function Menus() {
         <NodeCatalog
           autoFocus
           end={menu.end}
+          onUpload={() => {
+            openRemotion({ position: flow.screenToFlowPosition(menu.at), end: menu.end });
+            closeMenu();
+          }}
           onBrowse={() => {
             openPicker({ position: flow.screenToFlowPosition(menu.at), end: menu.end });
             closeMenu();

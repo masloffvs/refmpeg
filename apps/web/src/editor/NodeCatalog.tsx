@@ -19,6 +19,17 @@ const BROWSE: { id: string; meta: NodeMeta } = {
   },
 };
 
+/** The other row that is not a node: an archive becomes one. */
+const UPLOAD: typeof BROWSE = {
+  id: 'upload-remotion',
+  meta: {
+    title: 'Проект Remotion…',
+    category: 'remotion',
+    icon: 'material-symbols:upload-rounded',
+    description: 'Загрузить zip с проектом Remotion: он станет нодой. Здесь же промпт, как его подготовить',
+  },
+};
+
 /** Nodes that could take the other end of a loose link; all of them when there is none. */
 function useCandidates(end: LooseEnd | null): AnyNodeDefinition[] {
   const type = useEditor((state) => state.nodes.find((node) => node.id === end?.node)?.data.type);
@@ -34,13 +45,14 @@ function useCandidates(end: LooseEnd | null): AnyNodeDefinition[] {
 }
 
 /** Searchable node list, shared by the side panel and the context menu. */
-export function NodeCatalog({ end = null, autoFocus = false, draggable = false, onPick, onBrowse }: {
+export function NodeCatalog({ end = null, autoFocus = false, draggable = false, onPick, onBrowse, onUpload }: {
   end?: LooseEnd | null;
   autoFocus?: boolean;
   draggable?: boolean;
   onPick(type: string): void;
   /** Opens the catalogues of neural networks. */
   onBrowse(): void;
+  onUpload(): void;
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -51,15 +63,15 @@ export function NodeCatalog({ end = null, autoFocus = false, draggable = false, 
     return words.every((word) => text.includes(word));
   };
   const nodesFound = candidates.filter(matches);
-  const nothing = nodesFound.length === 0 && !matches(BROWSE);
-  // A search that found no node may be for a model that is not added yet.
-  const found = nodesFound.length === 0 || matches(BROWSE) ? [...nodesFound, BROWSE] : nodesFound;
+  const nothing = nodesFound.length === 0 && !matches(BROWSE) && !matches(UPLOAD);
+  // A search that found no node may be for a model or a project that is not added yet.
+  const found = [...nodesFound, ...[BROWSE, UPLOAD].filter((row) => nodesFound.length === 0 || matches(row))];
   const groups = (Object.keys(NODE_CATEGORIES) as NodeCategory[])
     .map((category) => ({ category, nodes: found.filter((node) => node.meta.category === category) }))
     .filter((group) => group.nodes.length > 0);
   const ordered = groups.flatMap((group) => group.nodes);
 
-  const pick = (id: string) => (id === BROWSE.id ? onBrowse() : onPick(id));
+  const pick = (id: string) => (id === BROWSE.id ? onBrowse() : id === UPLOAD.id ? onUpload() : onPick(id));
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Enter' && ordered[active]) pick(ordered[active].id);
@@ -98,7 +110,7 @@ export function NodeCatalog({ end = null, autoFocus = false, draggable = false, 
                 id={`catalog-${node.id}`}
                 type="button"
                 title={node.meta.description}
-                draggable={draggable && node !== BROWSE}
+                draggable={draggable && node !== BROWSE && node !== UPLOAD}
                 onDragStart={(event: DragEvent) => {
                   event.dataTransfer.setData(NODE_MIME, node.id);
                   event.dataTransfer.effectAllowed = 'copy';

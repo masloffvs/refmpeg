@@ -2,7 +2,7 @@ import {
   checkConnection, nodeIssues, sourcePorts, targetPorts, withDescendants,
   type AnyNodeDefinition, type Graph, type GraphNode, type PortKind,
 } from '@remppeg/node-sdk';
-import { defineModel, registry, type ModelManifest } from '@remppeg/nodes';
+import { defineStored, registry, type StoredManifest } from '@remppeg/nodes';
 import {
   isRegression, isTerminal,
   type AssetDTO, type JobDTO, type KeyAccountDTO, type NodeStateDTO, type NodeStates, type OutputsDTO,
@@ -59,10 +59,10 @@ const { getState: get, setState: set } = useEditor;
 /** Follows the registry, which grows while the editor is open. */
 export const useDefinition = (type: string | undefined) => useEditor(() => registry.get(type ?? ''));
 
-export function learnModels(manifests: readonly ModelManifest[]): void {
+export function learnModels(manifests: readonly StoredManifest[]): void {
   for (const manifest of manifests) {
     try {
-      registry.add(defineModel(manifest));
+      registry.add(defineStored(manifest));
     } catch (error) {
       console.warn(`${manifest.type} cannot be a node`, error);
     }

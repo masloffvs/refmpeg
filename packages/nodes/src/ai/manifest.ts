@@ -50,4 +50,4 @@ export interface ModelManifest {
 }
 
 export const modelType = (provider: CatalogProvider, model: string) => `${provider}:${model}`;
-export const isModelType = (type: string) => /^(fal|replicate|huggingface|apipass):/.test(type);
+export const isModelType = (type: string) => /^(fal|replicate|huggingface|apipass|remotion):/.test(type);

@@ -3,6 +3,7 @@ import { api } from '../lib/api.ts';
 import { describeMedia } from '../lib/format.ts';
 import { selectOnly, setParam, useDefinition, useEditor } from '../store/editor.ts';
 import { run } from '../store/session.ts';
+import { openRemotion } from '../store/ui.ts';
 import { Button, Icon, IconButton } from '../ui/controls.tsx';
 import { ParamControl } from './ParamControl.tsx';
 import { Player, type MediaDTO } from './Preview.tsx';
@@ -80,6 +81,11 @@ export function Inspector({ projectName }: { projectName: string }) {
           <pre className="max-h-48 overflow-auto rounded-2xl bg-error-container px-4 py-3 font-mono text-small whitespace-pre-wrap text-on-error-container">
             {state.error}
           </pre>
+        )}
+        {definition.meta.category === 'remotion' && (
+          <Button variant="tonal" icon="material-symbols:help-outline-rounded" className="shrink-0" onClick={() => openRemotion(null)}>
+            Как подготовить проект
+          </Button>
         )}
         {params.map(([name, param]) => (
           <ParamControl

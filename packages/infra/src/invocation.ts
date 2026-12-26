@@ -135,6 +135,7 @@ const inlineHost: ExecutionHost = {
     writeText: forbidden('writeText'),
     callModel: forbidden('callModel'),
     download: forbidden('download'),
+    renderProject: forbidden('renderProject'),
     reportProgress: () => {},
   },
 };

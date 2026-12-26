@@ -1,5 +1,5 @@
 import type { Artifact, Graph, MediaArtifact, MediaKind } from '@remppeg/node-sdk';
-import type { ModelManifest } from '@remppeg/nodes';
+import type { StoredManifest } from '@remppeg/nodes';
 import type { AssetStatus, JobStatus, ProviderId, RunStatus, Viewport } from '@remppeg/protocol';
 import { relations, sql } from 'drizzle-orm';
 import {
@@ -110,11 +110,11 @@ export const nodeCache = pgTable('node_cache', {
   createdAt: createdAt(),
 });
 
-/** Models from the catalogues of fal and Replicate that have been used as nodes. */
+/** Nodes that are not built in: models from the catalogues and uploaded Remotion projects. */
 export const models = pgTable('models', {
   /** The node type, e.g. `fal:fal-ai/flux/dev`. */
   type: text('type').primaryKey(),
-  manifest: jsonb('manifest').$type<ModelManifest>().notNull(),
+  manifest: jsonb('manifest').$type<StoredManifest>().notNull(),
   createdAt: createdAt(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

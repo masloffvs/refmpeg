@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { navigate } from '../lib/router.ts';
 import { addNode, duplicateNodes, redo, undo, useEditor } from '../store/editor.ts';
 import { openSession, run, uploadToCanvas } from '../store/session.ts';
-import { openMenu, openPicker, togglePanel, useUi, type Panel } from '../store/ui.ts';
+import { openMenu, openPicker, openRemotion, togglePanel, useUi, type Panel } from '../store/ui.ts';
 import { Button, cx, EmptyState, Icon, IconButton } from '../ui/controls.tsx';
 import { Canvas } from './Canvas.tsx';
 import { HistoryPanel } from './HistoryPanel.tsx';
@@ -13,6 +13,7 @@ import { MediaPanel } from './MediaPanel.tsx';
 import { Menus } from './Menus.tsx';
 import { ModelPicker } from './ModelPicker.tsx';
 import { NodeCatalog } from './NodeCatalog.tsx';
+import { RemotionDialog } from './RemotionDialog.tsx';
 import { TopBar } from './TopBar.tsx';
 
 export function EditorPage({ projectId }: { projectId: string }) {
@@ -62,6 +63,7 @@ export function EditorPage({ projectId }: { projectId: string }) {
         <Welcome />
         <Menus />
         <ModelPicker />
+        <RemotionDialog />
       </main>
     </ReactFlowProvider>
   );
@@ -150,6 +152,7 @@ function SidePanel({ projectId }: { projectId: string }) {
               draggable
               onPick={(type) => addNode(type, middle())}
               onBrowse={() => openPicker({ position: middle(), end: null })}
+              onUpload={() => openRemotion({ position: middle(), end: null })}
             />
           )}
           {panel === 'media' && <MediaPanel />}

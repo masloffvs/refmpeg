@@ -3,10 +3,12 @@
  * Goes through the gateway only, exactly like a browser. Scenarios are independent and
  * run at the same time, each in a project of its own that is deleted afterwards.
  */
+import { join, resolve } from 'node:path';
+import { strToU8, zipSync } from 'fflate';
 import { targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
 import { defineModel, registry, type ModelManifest } from '../packages/nodes/src/index.ts';
 import type {
-  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, RunResultDTO,
+  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, RunResultDTO,
   SystemDTO,
 } from '../packages/protocol/src/index.ts';
 import { fixture, mark } from './fixture.ts';
@@ -40,6 +42,7 @@ async function http<T>(method: string, path: string, body?: unknown, expected?: 
 
 class Project {
   readonly events: ProjectEvent[] = [];
+  private pinging?: ReturnType<typeof setInterval>;
   private constructor(
     readonly id: string,
     private readonly socket: WebSocket,
@@ -56,7 +59,11 @@ class Project {
     socket.send('ping');
     await pong;
     const project = new Project(id, socket);
-    socket.onmessage = (event) => project.events.push(JSON.parse(String(event.data)) as ProjectEvent);
+    socket.onmessage = (event) => {
+      if (event.data !== 'pong') project.events.push(JSON.parse(String(event.data)) as ProjectEvent);
+    };
+    // The gateway drops a silent socket, and building a project takes longer than that. The editor pings too.
+    project.pinging = setInterval(() => socket.send('ping'), 20_000);
     return project;
   }
 
@@ -103,6 +110,7 @@ class Project {
   }
 
   async dispose() {
+    clearInterval(this.pinging);
     this.socket.close();
     await http('DELETE', `/projects/${this.id}`);
   }
@@ -146,7 +154,81 @@ async function checkKeyPixels(name: string, outputs: OutputsDTO | null | undefin
   check(name, samples.length === 6 && expected.every((v, i) => near(samples[i], v, 15)), samples);
 }
 
+/** One pixel of a result as [r, g, b, a], `x` and `y` counted from the top left. */
+async function pixel(url: string, x: number, y: number): Promise<number[]> {
+  const bytes = new Uint8Array(await (await fetch(file(url))).arrayBuffer());
+  const decode = Bun.spawn([
+    'docker', 'compose', 'exec', '-T', 'worker', 'sh', '-c',
+    `cat > /tmp/px-$$ && ffmpeg -v error -i /tmp/px-$$ -frames:v 1 -vf format=rgba,crop=1:1:${x}:${y} -f rawvideo pipe:1; rm /tmp/px-$$`,
+  ], { stdin: bytes, stderr: 'pipe' });
+  return [...new Uint8Array(await new Response(decode.stdout).arrayBuffer())];
+}
+const looks = (actual: number[], expected: number[]) => expected.every((value, i) => near(actual[i], value, 30));
+
 /* ── Scenarios ───────────────────────────────────────────────────────────── */
+
+/** A Remotion project goes in as an archive and comes out as a node that renders. */
+async function remotion(p: Project) {
+  const folder = resolve(import.meta.dir, 'remotion-fixture');
+  const project: Record<string, Uint8Array> = {};
+  for (const path of new Bun.Glob('**/*').scanSync({ cwd: folder })) {
+    project[path.replaceAll('\\', '/')] = new Uint8Array(await Bun.file(join(folder, path)).arrayBuffer());
+  }
+  const send = async (files: Record<string, Uint8Array>): Promise<ProjectUploadDTO> => {
+    const archive = zipSync(files);
+    const { id, uploadUrl } = await http<{ id: string; uploadUrl: string }>('POST', '/remotion/uploads', { name: 'card.zip', size: archive.length }, 201);
+    await fetch(file(uploadUrl), { method: 'PUT', body: archive });
+    let answer = await http<ProjectUploadDTO>('POST', `/remotion/uploads/${id}/complete`);
+    const deadline = Date.now() + TIMEOUT;
+    while (answer.state === 'processing' && Date.now() < deadline) {
+      await Bun.sleep(500);
+      answer = await http<ProjectUploadDTO>('GET', `/remotion/uploads/${id}`);
+    }
+    return answer;
+  };
+
+  const broken = await send({ 'readme.txt': strToU8('no manifest here') });
+  check('remotion: an archive without remppeg.json is refused in words', broken.state === 'error' && broken.error?.includes('remppeg.json'), broken);
+  const answer = await send(project);
+  check('remotion: an archive becomes a node', answer.state === 'ready' && answer.type === 'remotion:e2e-card', answer);
+  if (answer.state !== 'ready') return;
+  const known = await http<{ type: string }[]>('GET', '/models');
+  check('remotion: the node is listed for every editor', known.some((manifest) => manifest.type === answer.type), known.map((m) => m.type));
+
+  const clip = await p.upload(await fixture('card.mp4', `-f lavfi -i testsrc2=s=320x240:r=25:d=1.2 -f lavfi -i sine=d=1.2 -vf ${mark} -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest`));
+  const run = crypto.randomUUID().slice(0, 8);
+  await p.save(build(
+    ['src', 'source.video', { asset: clip.id }],
+    ['card', answer.type!, { title: run, accent: '#00ff00' }, { 'in:clip': 'src.video' }],
+    ['tall', answer.type!, { title: run, width: 200, height: 360, fps: 10, duration: 0.5 }],
+    // No clip: what the project leaves empty here is really empty.
+    ['bare', answer.type!, { title: run, accent: '#00ff00', width: 320, height: 240, fps: 25, duration: 1.2 }],
+    ['over', 'composite.overlay', { anchor: 'center', scale: 100, margin: 0 }, { 'in:base': 'src.video', 'in:layer': 'bare.overlay' }],
+  ));
+  const { jobs, state } = await p.run();
+  const failed = jobs.filter((job) => job.status !== 'completed' && job.status !== 'cached').map((job) => [job.nodeId, job.error]);
+  const video = media(state.card?.outputs);
+  const overlay = media(state.bare?.outputs, 'overlay');
+  const poster = media(state.bare?.outputs, 'poster');
+  const tall = media(state.tall?.outputs);
+  const over = media(state.over?.outputs);
+  check('remotion: every output of the project is rendered', video && overlay && poster && tall && over, failed);
+  if (!video || !overlay || !poster || !tall || !over) return;
+  check(
+    'remotion: the frame follows the connected video',
+    video.info.width === 320 && video.info.height === 240 && near(video.info.fps, 25) && near(video.info.duration, 1.2),
+    video.info,
+  );
+  check(
+    'remotion: the fields of the node set the frame',
+    tall.info.width === 200 && tall.info.height === 360 && near(tall.info.fps, 10) && near(tall.info.duration, 0.5),
+    tall.info,
+  );
+  check('remotion: the composition sees that frame', looks(await pixel(tall.url!, 90, 170), [255, 0, 0]) && looks(await pixel(tall.url!, 110, 190), [0, 0, 255]), [await pixel(tall.url!, 90, 170), await pixel(tall.url!, 110, 190)]);
+  check('remotion: a transparent output keeps its alpha', overlay.info.pixelFormat?.startsWith('yuva') && (await pixel(poster.url!, 300, 220))[3] === 0 && (await pixel(poster.url!, 40, 40))[3] === 255, [overlay.info.pixelFormat, await pixel(poster.url!, 300, 220)]);
+  const [corner, rest, source] = [await pixel(over.url!, 40, 40), await pixel(over.url!, 300, 220), await pixel(media(state.src?.outputs)!.url!, 300, 220)];
+  check('remotion: an overlay lies over the video and lets it through', looks(corner, [0, 255, 0]) && looks(rest, source.slice(0, 3)), [corner, rest, source]);
+}
 
 async function everyNode(p: Project, clip: File, silent: File, tone: File, picture: File) {
   const [a, b, sound, image] = await Promise.all([clip, silent, tone, picture].map((source) => p.upload(source)));
@@ -867,6 +949,7 @@ await Promise.all([
   scenario('gateway', (p) => gateway(p, picture!)),
   scenario('keystore', () => keystore()),
   scenario('proxy', () => proxies()),
+  scenario('remotion', (p) => remotion(p)),
   ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!))] : []),
 ]);
 await mock?.stop();

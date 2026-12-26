@@ -21,7 +21,7 @@
     "logs": "docker compose logs -f gateway api worker",
     "deploy": "bun scripts/deploy.ts",
     "studio": "docker compose --profile tools up -d studio",
-    "dev:infra": "docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait postgres redis minio worker",
+    "dev:infra": "docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait postgres redis minio renderer worker",
     "dev:api": "bun --watch --env-file=apps/api/.env.dev apps/api/src/index.ts",
     "dev:web": "API_URL=http://localhost:4000 S3_URL=http://localhost:9100 bun run --filter @remppeg/web dev",
     "db:generate": "bun run --filter @remppeg/infra generate",
@@ -32,6 +32,7 @@
   },
   "devDependencies": {
     "@types/bun": "catalog:",
+    "fflate": "0.8.4",
     "playwright-core": "^1.66.1",
     "typescript": "catalog:"
   }

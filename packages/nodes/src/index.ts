@@ -1,6 +1,7 @@
 import { createRegistry } from '@remppeg/node-sdk';
 import * as adapter from './adapter/index.ts';
 export * from './ai/index.ts';
+export * from './remotion/index.ts';
 import { FishSpeechNode, FishTranscribeNode } from './ai/fish-audio.ts';
 import { NanoBananaNode } from './ai/nano-banana.ts';
 import { TranslateNode } from './ai/translate.ts';

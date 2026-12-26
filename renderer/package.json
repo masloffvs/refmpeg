@@ -1,0 +1,26 @@
+{
+  "name": "remppeg-renderer",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": {
+    "@remotion/bundler": "4.0.551",
+    "@remotion/google-fonts": "4.0.551",
+    "@remotion/layout-utils": "4.0.551",
+    "@remotion/lottie": "4.0.551",
+    "@remotion/media": "4.0.551",
+    "@remotion/media-utils": "4.0.551",
+    "@remotion/motion-blur": "4.0.551",
+    "@remotion/noise": "4.0.551",
+    "@remotion/paths": "4.0.551",
+    "@remotion/renderer": "4.0.551",
+    "@remotion/shapes": "4.0.551",
+    "@remotion/transitions": "4.0.551",
+    "fflate": "0.8.4",
+    "lottie-web": "5.13.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.551",
+    "zod": "4.6.7"
+  }
+}

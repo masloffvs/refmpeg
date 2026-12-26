@@ -1,7 +1,7 @@
 import type { Graph } from '@remppeg/node-sdk';
-import type { ModelManifest } from '@remppeg/nodes';
+import type { ModelManifest, StoredManifest } from '@remppeg/nodes';
 import type {
-  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProviderId, RunResultDTO,
+  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO,
   SystemDTO, Viewport,
 } from '@remppeg/protocol';
 
@@ -62,11 +62,16 @@ export const api = {
   checkKey: (id: string) => request<KeyAccountDTO>('POST', `/keys/${id}/check`),
   deleteKey: (id: string) => request<void>('DELETE', `/keys/${id}`),
 
-  models: () => request<ModelManifest[]>('GET', '/models'),
+  models: () => request<StoredManifest[]>('GET', '/models'),
   searchModels: (provider: CatalogModelDTO['provider'], query: string) =>
     request<CatalogModelDTO[]>('GET', `/catalog?${new URLSearchParams({ provider, query })}`),
   addModel: (provider: CatalogModelDTO['provider'], model: string) =>
     request<ModelManifest>('POST', '/models', { provider, model }),
+
+  createProjectUpload: (name: string, size: number) =>
+    request<{ id: string; uploadUrl: string }>('POST', '/remotion/uploads', { name, size }),
+  completeProjectUpload: (id: string) => request<ProjectUploadDTO>('POST', `/remotion/uploads/${id}/complete`),
+  projectUpload: (id: string) => request<ProjectUploadDTO>('GET', `/remotion/uploads/${id}`),
 
   system: () => request<SystemDTO>('GET', '/system'),
   downloadUrl: (inputHash: string, output: string, name: string) =>

@@ -49,7 +49,7 @@ jobs:
         run: docker compose build
       - name: Start the stack
         run: docker compose up -d --wait --wait-timeout 180
-      - name: Render every node, check cache, cancel, uploads and the gateway
+      - name: Render every node, check cache, cancel, uploads, Remotion and the gateway
         run: bun run e2e
       # By IP, because browsers switch some APIs off on plain http outside of localhost.
       - name: Click through the editor in Chrome

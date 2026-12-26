@@ -1,10 +1,12 @@
 import {
-  CANCEL_CHANNEL, createRedis, db, GPU_WORKER, jobs, QUEUE, REMOTE_QUEUE, settleJob, type QueueJobName, type QueuePayload,
+  CANCEL_CHANNEL, createRedis, db, GPU_WORKER, jobs, QUEUE, REMOTE_QUEUE, setProjectUpload, settleJob, type QueueJobName,
+  type QueuePayload,
 } from '@remppeg/infra';
 import { DelayedError, Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { detectGpu } from './gpu.ts';
 import { failAsset, ingestAsset } from './ingest.ts';
+import { prepareProject } from './remotion.ts';
 import { BusyError, runNode, WORKER_NAME } from './run-node.ts';
 
 const encoders = await detectGpu();
@@ -14,13 +16,14 @@ const controllers = new Map<string, AbortController>();
 const serve = (name: string, concurrency: number) => new Worker<QueuePayload, void, QueueJobName>(
   name,
   async (job, token) => {
-    const id = 'jobId' in job.data ? job.data.jobId : job.data.assetId;
+    const id = 'jobId' in job.data ? job.data.jobId : 'assetId' in job.data ? job.data.assetId : job.data.uploadId;
     const controller = new AbortController();
     // Registered before the first query, so a cancel that arrives in between is not missed.
     controllers.set(id, controller);
     try {
       if ('jobId' in job.data) await runNode(id, controller.signal);
-      else await ingestAsset(id, controller.signal);
+      else if ('assetId' in job.data) await ingestAsset(id, controller.signal);
+      else await prepareProject(id, controller.signal);
     } catch (error) {
       if (!(error instanceof BusyError)) throw error;
       await job.moveToDelayed(Date.now() + 1000, token);
@@ -53,6 +56,7 @@ async function onFailed(job: Job<QueuePayload, void, QueueJobName> | undefined, 
   const message = `Сбой воркера: ${error.message}`;
   try {
     if ('assetId' in job.data) return void (await failAsset(job.data.assetId, message));
+    if ('uploadId' in job.data) return void (await setProjectUpload(job.data.uploadId, { state: 'error', error: message }));
     const [row] = await db.select().from(jobs).where(eq(jobs.id, job.data.jobId));
     if (row) await settleJob(row, { status: 'error', error: message });
   } catch (cause) {

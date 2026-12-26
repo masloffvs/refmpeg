@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { FFmpegCommand } from './ffmpeg.ts';
-import type { MediaInfo, MediaKind } from './media.ts';
+import type { MediaFile, MediaInfo, MediaKind } from './media.ts';
 import type { InputValues, OutputValues, PortMap } from './port.ts';
 import type { ParamMap, ParamValues, StoredParams } from './param.ts';
 
@@ -11,6 +11,7 @@ export const NODE_CATEGORIES = {
   color: { label: 'Цвет и эффекты', icon: 'material-symbols:palette-outline-rounded' },
   composite: { label: 'Композитинг', icon: 'material-symbols:layers-outline-rounded' },
   ai: { label: 'Нейросети', icon: 'material-symbols:neurology-outline-rounded' },
+  remotion: { label: 'Remotion', icon: 'material-symbols:animation-rounded' },
   audio: { label: 'Звук', icon: 'material-symbols:graphic-eq-rounded' },
   adapter: { label: 'Адаптеры', icon: 'material-symbols:sync-alt-rounded' },
   value: { label: 'Значения', icon: 'material-symbols:data-object-rounded' },
@@ -37,6 +38,19 @@ export interface ModelCall {
   input: Record<string, unknown>;
 }
 
+/** One run of an uploaded Remotion project. */
+export interface ProjectRender {
+  /** SHA-256 of the archive. */
+  archive: string;
+  outputs: { name: string; composition: string; type: MediaKind; transparent: boolean; frame?: number | undefined }[];
+  /** Input props of the composition, by name. */
+  props: Record<string, unknown>;
+  /** The connected files, by prop name. */
+  media: Record<string, MediaFile>;
+  /** Null leaves it to the composition. */
+  size: { width: number | null; height: number | null; fps: number | null; duration: number | null };
+}
+
 /** Everything a node may touch while it runs. Implemented by the worker. */
 export interface ProcessingContext {
   /** Aborted when the user cancels the run. ffmpeg()/ffprobe() already honour it. */
@@ -52,6 +66,8 @@ export interface ProcessingContext {
    * request survives a crash of the worker: the next attempt picks up the same one.
    */
   callModel(call: ModelCall): Promise<unknown>;
+  /** Renders a project in the renderer service; resolves with the path of each output. */
+  renderProject(render: ProjectRender): Promise<Record<string, string>>;
   /** Saves a file the model returned, an https or a data URL, and returns its path. */
   download(url: string, kind: MediaKind): Promise<string>;
   /** 0–100. ffmpeg() reports by itself; call this only for non-ffmpeg work. */

@@ -8,5 +8,6 @@ export * from './keystore.ts';
 export { KeyError, keyErrorFrom, refusalText } from './providers.ts';
 export { parseProxy, proxyExit, type Fetch } from './proxy.ts';
 export * from './redis.ts';
+export * from './remotion.ts';
 export * from './schema.ts';
 export * from './storage.ts';

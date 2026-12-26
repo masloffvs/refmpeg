@@ -175,6 +175,19 @@ try {
   } else {
     await page.screenshot({ path: 'ui.png' });
   }
+  await step('the Remotion dialog gives the prompt for a language model', async () => {
+    await page.keyboard.press('Tab');
+    await page.getByRole('button', { name: 'Проект Remotion' }).click();
+    const dialog = page.getByRole('dialog');
+    const prompt = await dialog.getByLabel('Промпт для ЛЛМ').inputValue();
+    if (!prompt.includes('remppeg.json')) throw new Error('The prompt is empty');
+    // Works over plain http as well, where the clipboard API does not exist.
+    await dialog.getByRole('button', { name: 'Скопировать промпт' }).click();
+    await dialog.getByRole('button', { name: 'Скопировано' }).waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+  });
+
   await step('the project is deleted from the list', async () => {
     await page.getByRole('button', { name: 'К проектам' }).click();
     const card = page.getByRole('listitem').filter({ hasText: NAME });

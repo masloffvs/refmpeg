@@ -1,11 +1,11 @@
 import {
   addKey, addModel, apiKeys, cancelRuns, db, findCached, GPU_WORKER, jobs, keyAccounts, listKeyAccounts, listModels, mediaAssets,
-  NO_PROXY, projects, publishAsset, queue, redis, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
+  NO_PROXY, projects, publishAsset, getProjectUpload, MAX_PROJECT_BYTES, setProjectUpload, uploadKey, queue, redis, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
 } from '@remppeg/infra';
 import { emptyGraph, isMediaArtifact, NodeError } from '@remppeg/node-sdk';
 import {
   addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, MAX_UPLOAD_BYTES,
-  renameKeyAccountSchema, renameProjectSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO,
+  renameKeyAccountSchema, renameProjectSchema, createProjectUploadSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO,
 } from '@remppeg/protocol';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
@@ -267,6 +267,38 @@ app.post('/models', async (c) => {
   const { provider, model } = await body(c, addModelSchema);
   return c.json(await fromProvider(addModel(provider, model)), 201);
 });
+
+/* ── Remotion projects: an archive comes in, a node comes out ────────────── */
+
+app.post('/remotion/uploads', async (c) => {
+  const { size } = await body(c, createProjectUploadSchema);
+  if (size > MAX_PROJECT_BYTES) throw new HTTPException(413, { message: 'Архив больше 200 МБ: уберите node_modules и лишние файлы' });
+  const id = crypto.randomUUID();
+  await setProjectUpload(id, { state: 'uploading' });
+  return c.json({ id, uploadUrl: storage.uploadUrl(uploadKey(id)) }, 201);
+});
+
+const getUpload = async (c: Context) => {
+  const id = uuidParam(c, 'Проект');
+  const upload = await getProjectUpload(id);
+  if (!upload) throw notFound('Проект');
+  return { id, upload };
+};
+
+app.post('/remotion/uploads/:id/complete', async (c) => {
+  const { id, upload } = await getUpload(c);
+  if (upload.state !== 'uploading') return c.json(upload);
+  if (!(await storage.exists(uploadKey(id)))) throw new HTTPException(409, { message: 'Архив ещё не загружен в хранилище' });
+  if ((await storage.size(uploadKey(id))) > MAX_PROJECT_BYTES) {
+    await storage.removePrefix(uploadKey(id));
+    throw new HTTPException(413, { message: 'Архив больше 200 МБ' });
+  }
+  await setProjectUpload(id, { state: 'processing' });
+  await queue.add('remotion.prepare', { uploadId: id }, { jobId: `remotion-${id}`, attempts: 1 });
+  return c.json({ state: 'processing' });
+});
+
+app.get('/remotion/uploads/:id', async (c) => c.json((await getUpload(c)).upload));
 
 /* ── Keystore: secrets come in and never go out ──────────────────────────── */
 

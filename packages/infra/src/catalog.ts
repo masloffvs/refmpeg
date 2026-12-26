@@ -1,8 +1,8 @@
 import { NodeError } from '@remppeg/node-sdk';
 import {
-  apipassModel, defineModel, falSource, hubMappings, huggingFaceModel, isApipassTask, isHubTask, isModelType, pickProvider, readModel,
+  apipassModel, defineStored, falSource, hubMappings, huggingFaceModel, isApipassTask, isHubTask, isModelType, pickProvider, readModel,
   registry, replicateSource,
-  type CatalogProvider, type ModelManifest, type ModelSource,
+  type CatalogProvider, type ModelManifest, type ModelSource, type StoredManifest,
 } from '@remppeg/nodes';
 import type { CatalogModelDTO } from '@remppeg/protocol';
 import { asc, desc, eq, inArray } from 'drizzle-orm';
@@ -189,16 +189,11 @@ async function describe(provider: CatalogProvider, model: string): Promise<Model
 /** Reads the model's schema, turns it into a node and remembers it for every project. */
 export async function addModel(provider: CatalogProvider, model: string): Promise<ModelManifest> {
   const manifest = await describe(provider, model);
-  // Throws here, not in every editor, if the description cannot be a node.
-  registry.add(defineModel(manifest));
-  await db
-    .insert(models)
-    .values({ type: manifest.type, manifest })
-    .onConflictDoUpdate({ target: models.type, set: { manifest, updatedAt: new Date() } });
+  await saveNode(manifest);
   return manifest;
 }
 
-export const listModels = async (): Promise<ModelManifest[]> =>
+export const listModels = async (): Promise<StoredManifest[]> =>
   (await db.select().from(models).orderBy(desc(models.updatedAt))).map((row) => row.manifest);
 
 /** Makes `registry` know the models among these node types. Another process may have added them. */
@@ -206,5 +201,15 @@ export async function loadModels(types: Iterable<string>): Promise<void> {
   const wanted = [...new Set(types)].filter(isModelType);
   if (wanted.length === 0) return;
   const rows = await db.select().from(models).where(inArray(models.type, wanted));
-  for (const { manifest } of rows) registry.add(defineModel(manifest));
+  for (const { manifest } of rows) registry.add(defineStored(manifest));
+}
+
+/** Keeps a manifest, replacing the one of the same node type. */
+export async function saveNode(manifest: StoredManifest): Promise<void> {
+  // Throws here, not in every editor, if the description cannot be a node.
+  registry.add(defineStored(manifest));
+  await db
+    .insert(models)
+    .values({ type: manifest.type, manifest })
+    .onConflictDoUpdate({ target: models.type, set: { manifest, updatedAt: new Date() } });
 }

@@ -15,6 +15,8 @@ const schema = z.object({
    * paid for. Accounts with a proxy are not affected.
    */
   PROVIDERS_URL: z.url().or(z.literal('')).default(''),
+  /** The service that renders Remotion projects. */
+  RENDERER_URL: z.url().default('http://renderer:3300'),
 });
 
 function load() {

@@ -24,6 +24,8 @@ export interface Picker {
 
 interface UiState {
   picker: Picker | null;
+  /** The Remotion dialog is open; `at` is where an uploaded project goes, if anywhere. */
+  remotion: { at: Picker | null } | null;
   panel: Panel | null;
   menu: Menu | null;
   snack: Snack | null;
@@ -33,6 +35,7 @@ interface UiState {
 
 export const useUi = create<UiState>(() => ({
   picker: null,
+  remotion: null,
   panel: null,
   menu: null,
   snack: null,
@@ -46,6 +49,8 @@ export const openMenu = (menu: Menu) => useUi.setState({ menu });
 export const openPicker = (picker: Picker) => useUi.setState({ picker });
 export const closePicker = () => useUi.setState({ picker: null });
 export const closeMenu = () => useUi.setState({ menu: null });
+export const openRemotion = (at: Picker | null) => useUi.setState({ remotion: { at } });
+export const closeRemotion = () => useUi.setState({ remotion: null });
 
 let snackId = 0;
 let snackTimer = 0;

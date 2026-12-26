@@ -78,6 +78,7 @@ services:
       FFMPEG_THREADS: ${FFMPEG_THREADS:-4}
     volumes: [keystore:/keystore:ro]
     depends_on: *backend-deps
+    networks: [default, render]
     init: true
     stop_grace_period: 60s
     deploy:
@@ -85,6 +86,34 @@ services:
       resources:
         limits:
           memory: ${WORKER_MEMORY:-1536m}
+    restart: unless-stopped
+
+  # ── №4 Remotion renderer ───────────────────────────────────────────────────
+  # Runs projects that people upload, so it gets no secrets, no database and no storage, and only
+  # the workers share a network with it. Its browser cannot reach private addresses.
+  renderer:
+    build: { context: renderer }
+    environment:
+      # Browser tabs that draw frames at the same time; renders themselves go one by one.
+      RENDERER_CONCURRENCY: ${RENDERER_CONCURRENCY:-2}
+    volumes: [remotion-cache:/cache]
+    networks: [render]
+    init: true
+    shm_size: 1gb
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits:
+          memory: ${RENDERER_MEMORY:-2560m}
+          pids: 2048
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3300/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+      start_interval: 1s
     restart: unless-stopped
 
   # ── Infrastructure ─────────────────────────────────────────────────────────
@@ -169,3 +198,9 @@ volumes:
   minio-data:
   # The key that opens the stored API keys. Kept apart from the database on purpose.
   keystore:
+  # Unpacked and bundled Remotion projects; rebuilt from the archives when lost.
+  remotion-cache:
+
+networks:
+  default:
+  render:

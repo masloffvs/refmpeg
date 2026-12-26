@@ -7,3 +7,5 @@ mcli mb --ignore-existing "store/$S3_BUCKET"
 # Workers notice a missing object, drop its node_cache row and render the node again.
 mcli ilm rule rm --all --force "store/$S3_BUCKET" >/dev/null 2>&1 || true
 mcli ilm rule add --prefix artifacts/ --expire-days "$CACHE_TTL_DAYS" "store/$S3_BUCKET"
+# Archives of Remotion projects that were sent but never turned into a node.
+mcli ilm rule add --prefix remotion/uploads/ --expire-days 1 "store/$S3_BUCKET"

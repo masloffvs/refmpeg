@@ -1,0 +1,18 @@
+{
+  "name": "e2e-card",
+  "title": "E2E Card",
+  "description": "Used by the end-to-end tests",
+  "entry": "src/index.tsx",
+  "inputs": {
+    "title": { "type": "string", "default": "Hello" },
+    "accent": { "type": "color", "default": "#ff0000" },
+    "clip": { "type": "video" },
+    "logo": { "type": "image" }
+  },
+  "outputs": {
+    "video": { "type": "video" },
+    "overlay": { "type": "video", "transparent": true },
+    "poster": { "type": "image", "transparent": true }
+  },
+  "size": { "from": "clip" }
+}

@@ -187,6 +187,7 @@ describe('ffmpeg builder', () => {
         writeText: async () => '',
         callModel: async () => null,
       download: async () => '',
+      renderProject: async () => ({}),
       reportProgress: () => {},
       },
     });
