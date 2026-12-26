@@ -32,8 +32,10 @@ choose_hardware() {
 }
 
 start() {
+  # For a few seconds after the api is replaced the gateway still asks its old address and gets 502.
   docker compose up -d --wait --wait-timeout 300 --remove-orphans \
-    && curl -fsS -m 20 -o /dev/null "http://$(docker compose port gateway 80)/api/health"
+    && curl -fsS -m 20 --retry 15 --retry-delay 2 --retry-connrefused -o /dev/null \
+      "http://$(docker compose port gateway 80)/api/health"
 }
 
 main() {
