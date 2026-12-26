@@ -119,7 +119,8 @@ export function Snackbar() {
       key={snack.id}
       role={snack.tone === 'error' ? 'alert' : 'status'}
       className={cx(
-        'fixed bottom-6 left-1/2 z-50 flex max-w-[min(40rem,calc(100vw-2rem))] -translate-x-1/2 items-center gap-2 rounded-2xl py-2 pr-2 pl-4 shadow-lg shadow-scrim/40',
+        // Above the navigation bar on a compact screen.
+        'fixed bottom-6 left-1/2 z-50 max-md:bottom-24 flex max-w-[min(40rem,calc(100vw-2rem))] -translate-x-1/2 items-center gap-2 rounded-2xl py-2 pr-2 pl-4 shadow-lg shadow-scrim/40',
         snack.tone === 'error'
           ? 'bg-error-container text-on-error-container'
           : 'bg-inverse-surface text-inverse-on-surface',

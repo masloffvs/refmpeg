@@ -1,5 +1,5 @@
 import { notify, reportError } from '../store/ui.ts';
-import { Icon } from '../ui/controls.tsx';
+import { Button, Icon } from '../ui/controls.tsx';
 
 export function AboutPage() {
   const { version, revision, builtAt } = __BUILD__;
@@ -31,16 +31,16 @@ export function AboutPage() {
     <main className="h-full overflow-y-auto px-5 py-10 md:px-10">
       <title>О приложении — remppeg</title>
       <div className="mx-auto max-w-2xl">
-        <h1 className="text-[23px] font-semibold tracking-tight">О приложении</h1>
-        <div className="mt-8 overflow-hidden rounded-2xl border border-[#39393e] bg-[#222225]">
-          <div className="flex items-center gap-4 border-b border-[#39393e] bg-[radial-gradient(#414147_1px,transparent_1px)] bg-size-[16px_16px] p-6 sm:p-9">
+        <h1 className="text-headline">О приложении</h1>
+        <div className="mt-8 overflow-hidden rounded-3xl bg-surface-container-low">
+          <div className="flex items-center gap-4 border-b border-outline-variant bg-[radial-gradient(var(--color-outline-variant)_1px,transparent_1px)] bg-size-[16px_16px] p-6 sm:p-9">
             <img src="/favicon.svg" className="size-16" alt="" />
             <div>
-              <h2 className="text-[28px] leading-tight font-semibold tracking-tight">remppeg</h2>
+              <h2 className="text-headline">remppeg</h2>
               <p className="mt-1 text-on-surface-variant">Нодовый видеоредактор на базе FFmpeg</p>
             </div>
           </div>
-          <dl className="divide-y divide-[#38383d] px-6 sm:px-9">
+          <dl className="divide-y divide-outline-variant px-6 sm:px-9">
             <div className="flex items-center justify-between gap-4 py-5">
               <dt>Текущая версия</dt>
               <dd className="font-mono text-title text-primary">v{version}</dd>
@@ -56,12 +56,11 @@ export function AboutPage() {
               <dd className="text-right"><time dateTime={builtAt}>{date}</time></dd>
             </div>
           </dl>
-          <div className="flex flex-wrap gap-5 px-6 pt-3 pb-7 text-primary sm:px-9">
-            <button type="button" className="flex items-center gap-2 hover:underline" onClick={copy}>
-              <Icon name="material-symbols:content-copy-rounded" size={17} /> Скопировать данные
-            </button>
-            <a href="https://github.com/masloffvs/refmpeg" target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:underline">
-              GitHub <Icon name="material-symbols:open-in-new-rounded" size={17} />
+          <div className="flex flex-wrap gap-2 px-6 pt-3 pb-7 sm:px-9">
+            <Button variant="tonal" icon="material-symbols:content-copy-rounded" onClick={copy}>Скопировать данные</Button>
+            <a href="https://github.com/masloffvs/refmpeg" target="_blank" rel="noreferrer"
+              className="state-layer inline-flex h-10 items-center gap-2 rounded-full px-3 text-label text-primary">
+              GitHub <Icon name="material-symbols:open-in-new-rounded" size={18} />
             </a>
           </div>
         </div>

@@ -2,9 +2,9 @@ import { inputHandle, outputHandle, type Graph } from '@remppeg/node-sdk';
 import { registry } from '@remppeg/nodes';
 
 export const starters = [
-  { id: 'trim', name: 'Обрезка видео', detail: 'Фрагмент в MP4', color: '#bdaaff' },
-  { id: 'portrait', name: 'Видео 9:16', detail: '1080 × 1920 пикселей', color: '#ffb28e' },
-  { id: 'sound', name: 'Звук из видео', detail: 'Дорожка в FLAC', color: '#8de1c6' },
+  { id: 'trim', name: 'Обрезка видео', detail: 'Фрагмент в MP4', tone: 'bg-primary-container text-on-primary-container' },
+  { id: 'portrait', name: 'Видео 9:16', detail: '1080 × 1920 пикселей', tone: 'bg-tertiary-container text-on-tertiary-container' },
+  { id: 'sound', name: 'Звук из видео', detail: 'Дорожка в FLAC', tone: 'bg-secondary-container text-on-secondary-container' },
 ] as const;
 export type Starter = (typeof starters)[number];
 

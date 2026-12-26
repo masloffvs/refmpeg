@@ -20,29 +20,37 @@ function Section({ href, icon, name }: { href: string; icon: string; name: strin
       aria-label={name}
       title={name}
       aria-current={active ? 'page' : undefined}
+      // M3 navigation: a pill-shaped drawer item on wide screens, an indicator behind the icon in the bar.
       className={cx(
-        'flex h-10 items-center gap-3 rounded-lg px-2.5 transition-colors md:h-9 md:px-3',
-        active ? 'bg-[#293d56] text-[#c5e1ff]' : 'text-[#d1d1d5] hover:bg-[#fff]/6',
+        'state-layer flex items-center text-label whitespace-nowrap',
+        'max-md:flex-1 max-md:flex-col max-md:gap-1 max-md:rounded-2xl max-md:py-1 max-md:text-small',
+        'md:h-14 md:gap-3 md:rounded-full md:pr-3 md:pl-4',
+        active ? 'text-on-surface md:bg-secondary-container md:text-on-secondary-container' : 'text-on-surface-variant',
       )}
     >
-      <Icon name={icon} size={19} />
-      <span className="max-md:sr-only">{name}</span>
-      {href === '/about' && <span className="ml-auto text-small text-[#adb0b8] max-md:hidden">v{__BUILD__.version}</span>}
+      <span className={cx(
+        'flex h-8 w-16 items-center justify-center rounded-full md:contents',
+        active && 'max-md:bg-secondary-container max-md:text-on-secondary-container',
+      )}>
+        <Icon name={icon} size={22} />
+      </span>
+      {name}
+      {href === '/about' && <span className="ml-auto text-small max-md:hidden">v{__BUILD__.version}</span>}
     </Link>
   );
 }
 
 export function Workspace({ children }: { children: ReactNode }) {
   return (
-    <div className="flex h-full flex-col bg-[#19191b] text-[#f3f3f5] md:flex-row">
-      <nav aria-label="Навигация" className="flex shrink-0 gap-1 border-[#343437] bg-[#222225] p-2 max-md:items-center max-md:border-b md:w-56 md:flex-col md:border-r md:p-3 lg:w-60">
-        <Link href="/" className="mr-auto flex items-center gap-2.5 px-2 text-[19px] font-semibold tracking-[-.6px] md:mb-5 md:h-11">
+    <div className="flex h-full flex-col md:flex-row">
+      <nav aria-label="Навигация" className="flex shrink-0 gap-1 max-md:order-last max-md:bg-surface-container max-md:px-2 max-md:py-2 md:w-60 md:flex-col md:bg-surface-container-low md:p-3">
+        <Link href="/" className="flex items-center gap-3 px-4 text-title-lg max-md:hidden md:mb-3 md:h-14">
           <img src="/favicon.svg" alt="" className="size-7" />
           remppeg
         </Link>
         <Section href="/" icon="material-symbols:folder-open-outline-rounded" name="Все проекты" />
         <Section href="/favorites" icon="material-symbols:star-outline-rounded" name="Избранное" />
-        <div className="my-3 border-t border-[#38383c] max-md:hidden" />
+        <div className="mx-4 my-2 border-t border-outline-variant max-md:hidden" />
         <Section href="/keys" icon="material-symbols:key-outline-rounded" name="Ключи" />
         <div className="mt-auto max-md:hidden" />
         <Section href="/about" icon="material-symbols:info-outline-rounded" name="О приложении" />
