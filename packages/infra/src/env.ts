@@ -10,6 +10,11 @@ const schema = z.object({
   S3_SECRET_KEY: z.string().min(1),
   /** Holds the key that opens the stored API keys. */
   KEYSTORE_DIR: z.string().default('/keystore'),
+  /**
+   * Tests only: requests to providers go to `<url>/<host>/<path>` instead, so that nothing is
+   * paid for. Accounts with a proxy are not affected.
+   */
+  PROVIDERS_URL: z.url().or(z.literal('')).default(''),
 });
 
 function load() {

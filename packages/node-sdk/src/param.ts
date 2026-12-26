@@ -15,13 +15,16 @@ export type ParamControl =
       step: number;
       unit: string | undefined;
       slider: boolean;
+      /** `null` is allowed and means that the provider decides. */
+      nullable?: boolean;
     }
   | { type: 'boolean' }
   | { type: 'select'; options: readonly SelectOption[] }
   | { type: 'text'; multiline: boolean; placeholder: string | undefined }
   | { type: 'color'; sampleFrom?: string }
   | { type: 'timecode'; min: number; max: number | undefined }
-  | { type: 'asset'; accept: MediaKind };
+  | { type: 'asset'; accept: MediaKind }
+  | { type: 'account'; provider: string };
 
 /**
  * `S` is the value stored in the graph, `R` is what `processing()` sees.
@@ -81,6 +84,25 @@ export const Param = {
         step: o.step ?? (o.integer ? 1 : 0.1),
         unit: o.unit,
         slider: o.slider ?? (o.min !== undefined && o.max !== undefined),
+      },
+    };
+  },
+
+  /** A number that may be left empty, e.g. a seed. */
+  optionalNumber(
+    o: Omit<BaseOptions<number>, 'default'> & {
+      min?: number; max?: number; step?: number; integer?: boolean; connectable?: boolean;
+    },
+  ): ParamDef<number | null> {
+    return {
+      schema: boundedNumber(o.min, o.max, o.integer ?? false).nullable(),
+      label: o.label,
+      description: o.description,
+      default: null,
+      connectable: o.connectable ? 'number' : null,
+      control: {
+        type: 'number', min: o.min, max: o.max, step: o.step ?? (o.integer ? 1 : 0.1), unit: undefined,
+        slider: false, nullable: true,
       },
     };
   },
@@ -153,6 +175,21 @@ export const Param = {
       default: o.default,
       connectable: o.connectable ? 'number' : null,
       control: { type: 'timecode', min, max: o.max },
+    };
+  },
+
+  /**
+   * A keystore account of `provider`: whose budget pays. Not a part of the cache key, because the
+   * same request gives the same result no matter who paid for it.
+   */
+  account(o: { provider: string }): ParamDef<string | null, string> {
+    return {
+      schema: z.uuid().nullable(),
+      label: 'Account',
+      description: undefined,
+      default: null,
+      connectable: null,
+      control: { type: 'account', provider: o.provider },
     };
   },
 

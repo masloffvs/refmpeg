@@ -39,6 +39,8 @@ jobs:
     env:
       FFMPEG_THREADS: 2
       PUBLIC_BIND: 0.0.0.0
+      # Neural networks are answered by a stand-in the tests start inside the api container.
+      PROVIDERS_URL: http://api:18090
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -61,5 +63,7 @@ jobs:
         if: always()
         with:
           name: editor-screenshot
-          path: ui.png
+          path: |
+            ui.png
+            ui-models.png
           if-no-files-found: ignore

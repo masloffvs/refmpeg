@@ -1,4 +1,5 @@
 import type { Artifact, Graph, MediaArtifact, MediaKind } from '@remppeg/node-sdk';
+import type { ModelManifest } from '@remppeg/nodes';
 import type { AssetStatus, JobStatus, ProviderId, RunStatus, Viewport } from '@remppeg/protocol';
 import { relations, sql } from 'drizzle-orm';
 import {
@@ -78,6 +79,8 @@ export const jobs = pgTable(
     /** Keyed by target handle, e.g. `in:video` or `param:factor`. */
     bindingsJson: jsonb('bindings_json').$type<Record<string, Binding>>().notNull(),
     dependsOn: uuid('depends_on').array().notNull().default(sql`'{}'::uuid[]`),
+    /** Waits for somebody else's server, so it goes to a queue of its own. */
+    remote: boolean('remote').notNull().default(false),
     /** Skip the cache lookup and render again. */
     force: boolean('force').notNull().default(false),
     /** Unknown until every upstream file exists, because it covers their contents. */
@@ -105,6 +108,15 @@ export const nodeCache = pgTable('node_cache', {
   s3Key: text('s3_key'),
   metadataJson: jsonb('metadata_json').$type<{ outputs: Outputs }>().notNull(),
   createdAt: createdAt(),
+});
+
+/** Models from the catalogues of fal and Replicate that have been used as nodes. */
+export const models = pgTable('models', {
+  /** The node type, e.g. `fal:fal-ai/flux/dev`. */
+  type: text('type').primaryKey(),
+  manifest: jsonb('manifest').$type<ModelManifest>().notNull(),
+  createdAt: createdAt(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 /** A separate budget at a provider: "fal.ai · client A". */

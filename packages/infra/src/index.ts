@@ -1,10 +1,11 @@
 export * from './assets.ts';
+export * from './catalog.ts';
 export * from './db.ts';
 export * from './env.ts';
 export * from './invocation.ts';
 export * from './jobs.ts';
 export * from './keystore.ts';
-export { KeyError, keyErrorFrom } from './providers.ts';
+export { KeyError, keyErrorFrom, refusalText } from './providers.ts';
 export { parseProxy, proxyExit, type Fetch } from './proxy.ts';
 export * from './redis.ts';
 export * from './schema.ts';

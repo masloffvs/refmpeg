@@ -2,7 +2,7 @@ import { isMediaArtifact } from '@remppeg/node-sdk';
 import { isTerminal, type JobDTO, type RunStatus } from '@remppeg/protocol';
 import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { db } from './db.ts';
-import { publishCancel, publishEvent, queue } from './redis.ts';
+import { publishCancel, publishEvent, queue, remoteQueue } from './redis.ts';
 import { jobs, nodeCache, runs, type JobRow, type Outputs } from './schema.ts';
 import { storage } from './storage.ts';
 
@@ -26,8 +26,11 @@ export const toJobDTO = (row: JobRow): JobDTO => ({
 export const publishJob = (row: JobRow) =>
   publishEvent({ type: 'job', projectId: row.projectId, job: toJobDTO(row) });
 
+const queueOf = (job: Pick<JobRow, 'remote'>) => (job.remote ? remoteQueue : queue);
+
 /** Adding is idempotent: BullMQ ignores an id it already holds. */
-export const enqueueJob = (jobId: string) => queue.add('node.run', { jobId }, { jobId });
+export const enqueueJob = (job: Pick<JobRow, 'id' | 'remote'>) =>
+  queueOf(job).add('node.run', { jobId: job.id }, { jobId: job.id });
 
 /* ── Cache ───────────────────────────────────────────────────────────────── */
 
@@ -92,7 +95,7 @@ export async function advanceRun(runId: string): Promise<void> {
   const rows = await db.select().from(jobs).where(eq(jobs.runId, runId));
   const status = new Map(rows.map((row) => [row.id, row.status]));
 
-  const ready: string[] = [];
+  const ready: JobRow[] = [];
   const doomed: string[] = [];
   // A dropped job dooms its own dependents, so repeat until nothing changes.
   for (let changed = true; changed; ) {
@@ -113,7 +116,7 @@ export async function advanceRun(runId: string): Promise<void> {
       const s = status.get(id);
       return s === 'completed' || s === 'cached';
     });
-    if (done) ready.push(row.id);
+    if (done) ready.push(row);
   }
 
   if (doomed.length > 0) {
@@ -130,7 +133,7 @@ export async function advanceRun(runId: string): Promise<void> {
     const queued = await db
       .update(jobs)
       .set({ status: 'queued' })
-      .where(and(inArray(jobs.id, ready), eq(jobs.status, 'waiting')))
+      .where(and(inArray(jobs.id, ready.map((row) => row.id)), eq(jobs.status, 'waiting')))
       .returning();
     await Promise.all(queued.map(publishJob));
   }
@@ -161,7 +164,7 @@ export async function cancelRuns(where: { projectId: string }): Promise<number> 
   const ids = active.map((row) => row.id);
   if (ids.length > 0) await publishCancel(ids);
   // Running jobs are locked and refuse removal; their worker aborts them instead.
-  await Promise.all(ids.map((id) => queue.remove(id).catch(() => 0)));
+  await Promise.all(active.map((row) => queueOf(row).remove(row.id).catch(() => 0)));
   await Promise.all(active.map(publishJob));
   const open = await db
     .select({ id: runs.id })
@@ -180,11 +183,11 @@ export async function reconcile(): Promise<void> {
   for (const { id } of open) {
     await advanceRun(id);
     const pending = await db
-      .select({ id: jobs.id })
+      .select({ id: jobs.id, remote: jobs.remote })
       .from(jobs)
       .where(and(eq(jobs.runId, id), inArray(jobs.status, ['queued', 'processing'])));
     for (const job of pending) {
-      if (!(await queue.getJob(job.id))) await enqueueJob(job.id);
+      if (!(await queueOf(job).getJob(job.id))) await enqueueJob(job);
     }
   }
 }

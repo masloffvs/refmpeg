@@ -1,5 +1,5 @@
 import {
-  CANCEL_CHANNEL, createRedis, db, GPU_WORKER, jobs, QUEUE, settleJob, type QueueJobName, type QueuePayload,
+  CANCEL_CHANNEL, createRedis, db, GPU_WORKER, jobs, QUEUE, REMOTE_QUEUE, settleJob, type QueueJobName, type QueuePayload,
 } from '@remppeg/infra';
 import { DelayedError, Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
@@ -10,8 +10,9 @@ import { BusyError, runNode, WORKER_NAME } from './run-node.ts';
 const encoders = await detectGpu();
 const controllers = new Map<string, AbortController>();
 
-const worker = new Worker<QueuePayload, void, QueueJobName>(
-  QUEUE,
+/** Both queues are served the same way; only the number of jobs at a time differs. */
+const serve = (name: string, concurrency: number) => new Worker<QueuePayload, void, QueueJobName>(
+  name,
   async (job, token) => {
     const id = 'jobId' in job.data ? job.data.jobId : job.data.assetId;
     const controller = new AbortController();
@@ -32,16 +33,21 @@ const worker = new Worker<QueuePayload, void, QueueJobName>(
     connection: createRedis(),
     // Shown in the editor, which counts the workers by asking Redis for connected clients.
     ...(encoders.length > 0 ? { name: GPU_WORKER } : {}),
-    concurrency: Number(process.env.WORKER_CONCURRENCY ?? 1),
+    concurrency,
     // A dead replica stops renewing its lock, and another one picks the job up in ~15–25 s.
     lockDuration: 15_000,
     stalledInterval: 10_000,
     maxStalledCount: 3,
   },
 );
+const workers = [
+  serve(QUEUE, Number(process.env.WORKER_CONCURRENCY ?? 1)),
+  // Neural networks run elsewhere: waiting for them must not hold up a render.
+  serve(REMOTE_QUEUE, Number(process.env.REMOTE_CONCURRENCY ?? 4)),
+];
 
 /** Reached only when every retry is spent, or a job kept killing the replicas that ran it. */
-worker.on('failed', async (job: Job<QueuePayload, void, QueueJobName> | undefined, error) => {
+async function onFailed(job: Job<QueuePayload, void, QueueJobName> | undefined, error: Error) {
   console.error(`job ${job?.id} failed (attempt ${job?.attemptsMade})`, error);
   if (!job || (job.attemptsMade < (job.opts.attempts ?? 1) && !job.finishedOn)) return;
   const message = `Сбой воркера: ${error.message}`;
@@ -52,8 +58,11 @@ worker.on('failed', async (job: Job<QueuePayload, void, QueueJobName> | undefine
   } catch (cause) {
     console.error('could not record the failure', cause);
   }
-});
-worker.on('error', (error) => console.error('worker error', error.message));
+}
+for (const worker of workers) {
+  worker.on('failed', onFailed);
+  worker.on('error', (error) => console.error('worker error', error.message));
+}
 
 const subscriber = createRedis();
 subscriber.on('message', (_channel: string, payload: string) => {
@@ -63,7 +72,7 @@ await subscriber.subscribe(CANCEL_CHANNEL);
 
 /** `docker compose stop` and scale-downs let the current job finish first. */
 async function shutdown() {
-  await worker.close();
+  await Promise.all(workers.map((worker) => worker.close()));
   process.exit(0);
 }
 process.on('SIGTERM', shutdown);

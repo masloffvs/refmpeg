@@ -1,12 +1,11 @@
-import { registry } from '@remppeg/nodes';
+import { isMediaKind } from '@remppeg/node-sdk';
 import { api } from '../lib/api.ts';
 import { describeMedia } from '../lib/format.ts';
-import { selectOnly, setParam, useEditor } from '../store/editor.ts';
+import { selectOnly, setParam, useDefinition, useEditor } from '../store/editor.ts';
 import { run } from '../store/session.ts';
 import { Button, Icon, IconButton } from '../ui/controls.tsx';
-import { firstMedia } from './NodeCard.tsx';
 import { ParamControl } from './ParamControl.tsx';
-import { Player } from './Preview.tsx';
+import { Player, type MediaDTO } from './Preview.tsx';
 
 export function Inspector({ projectName }: { projectName: string }) {
   const node = useEditor((state) => {
@@ -19,13 +18,18 @@ export function Inspector({ projectName }: { projectName: string }) {
   const linked = useEditor((s) =>
     s.edges.filter((edge) => edge.target === id).map((edge) => edge.targetHandle).join('|'),
   ).split('|');
-  const definition = registry.get(node?.data.type ?? '');
+  const definition = useDefinition(node?.data.type);
   if (!node || !definition) return null;
 
-  const media = firstMedia(state?.outputs);
-  const output = Object.entries(state?.outputs ?? {}).find(([, artifact]) => artifact === media)?.[0];
+  const outputs = Object.entries(state?.outputs ?? {});
+  const files = outputs.filter((entry): entry is [string, MediaDTO] => isMediaKind(entry[1].kind));
+  const texts = outputs.flatMap(([name, artifact]) => (artifact.kind === 'string' && artifact.value ? [[name, artifact.value] as const] : []));
+  // Read here: the compiler lifts `state!.inputHash` out of a closure into the render, where there may be no state.
+  const inputHash = state?.inputHash;
+  const download = (output: string) =>
+    api.downloadUrl(inputHash!, output, `${projectName} — ${definition.meta.title}`);
   const params = Object.entries(definition.params);
-  const worker = definition.runtime === 'worker';
+  const worker = definition.runtime !== 'inline';
 
   return (
     <aside
@@ -35,17 +39,33 @@ export function Inspector({ projectName }: { projectName: string }) {
       <header className="flex items-start gap-2 pt-3 pr-2 pl-5">
         <div className="min-w-0 grow pt-1.5">
           <h2 className="truncate text-title">{definition.meta.title}</h2>
-          <p className="text-small text-on-surface-variant">{definition.meta.description}</p>
+          <p className="line-clamp-4 text-small whitespace-pre-line text-on-surface-variant">{definition.meta.description}</p>
         </div>
         <IconButton icon="material-symbols:close-rounded" label="Закрыть инспектор" onClick={() => selectOnly(null)} />
       </header>
       <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 pt-4 pb-5">
-        {media && (
-          <div>
+        {files.map(([name, media]) => (
+          <div key={name}>
             <Player artifact={media} />
-            <p className="pt-2 font-mono text-small text-outline">{describeMedia(media).join(' · ')}</p>
+            <p className="flex items-center gap-2 pt-2 font-mono text-small text-outline">
+              <span className="grow">{describeMedia(media).join(' · ')}</span>
+              {worker && files.length > 1 && inputHash && (
+                <a href={download(name)} title="Скачать" aria-label={`Скачать ${definition.outputs[name]?.label ?? name}`} className="text-primary">
+                  <Icon name="material-symbols:download-rounded" size={18} />
+                </a>
+              )}
+            </p>
           </div>
-        )}
+        ))}
+        {definition.meta.category !== 'value' &&
+          texts.map(([name, value]) => (
+            <div key={name}>
+              <h3 className="pb-1 text-label text-on-surface-variant">{definition.outputs[name]?.label ?? name}</h3>
+              <p className="max-h-64 overflow-y-auto rounded-2xl bg-surface-container-high px-4 py-3 break-words whitespace-pre-wrap select-text">
+                {value}
+              </p>
+            </div>
+          ))}
         {issues && (
           <ul className="flex flex-col gap-1 rounded-2xl bg-surface-container-high px-4 py-3 text-small text-on-surface-variant">
             {issues.map((issue) => (
@@ -73,22 +93,20 @@ export function Inspector({ projectName }: { projectName: string }) {
         ))}
         {params.length === 0 && <p className="text-on-surface-variant">У этой ноды нет настроек.</p>}
       </div>
-      {(worker || (media && output && state?.inputHash)) && (
+      {worker && (
         <footer className="flex gap-2 px-5 pt-3 pb-5">
-          {worker && (
-            <Button
-              variant="tonal"
-              icon="material-symbols:play-arrow-rounded"
-              className="grow"
-              disabled={!!issues}
-              onClick={() => void run([id])}
-            >
-              Рендер до сюда
-            </Button>
-          )}
-          {worker && media && output && state?.inputHash && (
+          <Button
+            variant="tonal"
+            icon="material-symbols:play-arrow-rounded"
+            className="grow"
+            disabled={!!issues}
+            onClick={() => void run([id])}
+          >
+            {definition.runtime === 'remote' ? 'Запустить' : 'Рендер до сюда'}
+          </Button>
+          {files[0] && inputHash && (
             <a
-              href={api.downloadUrl(state.inputHash, output, `${projectName} — ${definition.meta.title}`)}
+              href={download(files[0][0])}
               title="Скачать результат"
               aria-label="Скачать результат"
               className="state-layer flex size-10 shrink-0 items-center justify-center rounded-full bg-primary text-on-primary"

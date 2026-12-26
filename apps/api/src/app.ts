@@ -1,11 +1,11 @@
 import {
-  addKey, apiKeys, cancelRuns, db, findCached, GPU_WORKER, jobs, keyAccounts, listKeyAccounts, mediaAssets,
-  NO_PROXY, projects, publishAsset, queue, redis, refreshKey, refreshProxy, sealProxy, storage, toAssetDTO, toJobDTO, type ProjectRow,
+  addKey, addModel, apiKeys, cancelRuns, db, findCached, GPU_WORKER, jobs, keyAccounts, listKeyAccounts, listModels, mediaAssets,
+  NO_PROXY, projects, publishAsset, queue, redis, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
 } from '@remppeg/infra';
-import { emptyGraph, isMediaArtifact } from '@remppeg/node-sdk';
+import { emptyGraph, isMediaArtifact, NodeError } from '@remppeg/node-sdk';
 import {
-  addKeySchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, MAX_UPLOAD_BYTES,
-  renameKeyAccountSchema, renameProjectSchema, saveGraphSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO,
+  addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, MAX_UPLOAD_BYTES,
+  renameKeyAccountSchema, renameProjectSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO,
 } from '@remppeg/protocol';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
@@ -60,15 +60,16 @@ app.get('/health', async (c) => {
 });
 
 app.get('/system', async (c) => {
-  const [workers, counts] = await Promise.all([
+  const [workers, renders, requests] = await Promise.all([
     queue.getWorkers(),
-    queue.getJobCounts('active', 'waiting', 'delayed'),
-  ]);
+    ...[queue, remoteQueue].map((q) => q.getJobCounts('active', 'waiting', 'delayed')),
+  ] as const);
+  const total = (state: string) => (renders?.[state] ?? 0) + (requests?.[state] ?? 0);
   return c.json({
     workers: workers.length,
     gpu: workers.filter((worker) => worker.rawname?.endsWith(`:w:${GPU_WORKER}`)).length,
-    active: counts.active ?? 0,
-    waiting: (counts.waiting ?? 0) + (counts.delayed ?? 0),
+    active: total('active'),
+    waiting: total('waiting') + total('delayed'),
   } satisfies SystemDTO);
 });
 
@@ -243,6 +244,28 @@ app.delete('/assets/:id', async (c) => {
   if (!row) throw notFound('Файл');
   await storage.removePrefix(`${assetPrefix(row.projectId, id)}/`);
   return c.body(null, 204);
+});
+
+/* ── Neural networks from the catalogues of fal and Replicate ────────────── */
+
+/** The provider's refusal is an answer for the user, not a failure of this server. */
+const fromProvider = <T>(request: Promise<T>): Promise<T> =>
+  request.catch((error) => {
+    if (error instanceof NodeError) throw new HTTPException(422, { message: error.message });
+    throw error;
+  });
+
+app.get('/models', async (c) => c.json(await listModels()));
+
+app.get('/catalog', async (c) => {
+  const parsed = searchCatalogSchema.safeParse(c.req.query());
+  if (!parsed.success) throw new HTTPException(400, { message: z.prettifyError(parsed.error) });
+  return c.json(await fromProvider(searchModels(parsed.data.provider, parsed.data.query)));
+});
+
+app.post('/models', async (c) => {
+  const { provider, model } = await body(c, addModelSchema);
+  return c.json(await fromProvider(addModel(provider, model)), 201);
 });
 
 /* ── Keystore: secrets come in and never go out ──────────────────────────── */

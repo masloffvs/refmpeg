@@ -1,6 +1,6 @@
 import { NodeError } from '@remppeg/node-sdk';
 import { PROVIDERS, type KeyAccountDTO, type KeyDTO, type ProviderId } from '@remppeg/protocol';
-import { and, asc, eq, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, lt, ne, notInArray, or, sql } from 'drizzle-orm';
 import { db } from './db.ts';
 import { env } from './env.ts';
 import { checkKey, KeyError } from './providers.ts';
@@ -61,7 +61,15 @@ async function openProxy(account: KeyAccountRow): Promise<URL | null> {
     throw new NodeError('Не удалось расшифровать прокси: укажите его заново');
   }
 }
-const fetchFor = async (account: KeyAccountRow): Promise<Fetch> => fetchVia(await openProxy(account));
+/** Without a proxy. Tests send it to a stand-in, see `PROVIDERS_URL`. */
+export const directFetch: Fetch = (url, init) => {
+  const { host, pathname, search } = new URL(url);
+  return fetch(env.PROVIDERS_URL ? `${env.PROVIDERS_URL}/${host}${pathname}${search}` : url, init);
+};
+export async function fetchFor(account: KeyAccountRow): Promise<Fetch> {
+  const proxy = await openProxy(account);
+  return proxy ? fetchVia(proxy) : directFetch;
+}
 
 /** Tries the proxy again and remembers how it went. */
 export async function refreshProxy(account: KeyAccountRow): Promise<void> {
@@ -152,10 +160,33 @@ const lease = (accountId: string, tried: string[]) =>
     return { account, key: key! };
   });
 
+/** Every key of the account is refused or resting. */
+export class NoKeyError extends NodeError {
+  constructor(
+    message: string,
+    /** When the first of them is back, if any of them will be. */
+    readonly retryAt: Date | null,
+  ) {
+    super(message);
+  }
+}
+
 export interface KeyAccess {
   key: string;
+  keyId: string;
   /** Goes through the proxy of the account. Nodes must not call the global fetch() with a key. */
   fetch: Fetch;
+}
+
+/** The very key a request was started with: nobody else can ask about it. */
+export async function reopenKey(keyId: string): Promise<KeyAccess> {
+  const [row] = await db
+    .select()
+    .from(apiKeys)
+    .innerJoin(keyAccounts, eq(apiKeys.accountId, keyAccounts.id))
+    .where(eq(apiKeys.id, keyId));
+  if (!row) throw new NodeError('Ключ, с которым начат запрос, удалён: забрать результат нечем');
+  return { key: await open(row.api_keys), keyId, fetch: await fetchFor(row.key_accounts) };
 }
 
 /**
@@ -169,11 +200,20 @@ export async function withKey<T>(accountId: string, call: (access: KeyAccess) =>
     const { account, key } = await lease(accountId, tried);
     if (!key) {
       const name = `${PROVIDERS[account.provider].label} · ${account.name}`;
-      throw new NodeError(`В аккаунте «${name}» нет свободных ключей${last ? `: ${last.message.toLowerCase()}` : ''}`);
+      const [resting] = await db
+        .select({ until: apiKeys.restUntil })
+        .from(apiKeys)
+        .where(and(eq(apiKeys.accountId, accountId), ne(apiKeys.state, 'invalid'), isNotNull(apiKeys.restUntil)))
+        .orderBy(asc(apiKeys.restUntil))
+        .limit(1);
+      throw new NoKeyError(
+        `В аккаунте «${name}» нет свободных ключей${last ? `: ${last.message.toLowerCase()}` : ''}`,
+        resting?.until ?? null,
+      );
     }
     tried.push(key.id);
     try {
-      const result = await call({ key: await open(key), fetch: await fetchFor(account) });
+      const result = await call({ key: await open(key), keyId: key.id, fetch: await fetchFor(account) });
       if (key.state !== 'ok' || key.restUntil) await markWorking(key.id);
       return result;
     } catch (error) {

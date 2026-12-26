@@ -4,12 +4,15 @@
  */
 import { chromium, type Locator, type Page } from 'playwright-core';
 import { fixture, mark } from './fixture.ts';
+import { startMock } from './models/mock.ts';
 
 const WEB = process.env.WEB_URL ?? 'http://localhost:8090';
 const NAME = `ui ${crypto.randomUUID().slice(0, 8)}`;
 
 const problems: string[] = [];
 let project = '';
+const mock = await startMock();
+let budget = '';
 const browser = await chromium.launch({ channel: process.env.BROWSER ?? 'chrome' });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 page.setDefaultTimeout(30_000);
@@ -139,7 +142,39 @@ try {
     await page.waitForFunction(() => document.querySelectorAll('.react-flow__edge').length === 4);
     await saved();
   });
-  await page.screenshot({ path: 'ui.png' });
+  if (mock) {
+    await step('a model from the catalogue becomes a node and draws', async () => {
+      const post = async (path: string, body: object) =>
+        (await fetch(`${WEB}/api${path}`, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } })).json() as Promise<{ id: string }>;
+      budget = (await post('/keystore', { provider: 'fal', name: NAME })).id;
+      await post(`/keystore/${budget}/keys`, { key: `fal-ui-${crypto.randomUUID()}` });
+      await page.reload();
+      await node('Color Grade').waitFor();
+      await page.keyboard.press('Tab');
+      await page.getByRole('button', { name: 'Модели fal.ai и Replicate' }).click();
+      const picker = page.getByRole('dialog');
+      await picker.getByLabel('Найти модель').fill('seedance');
+      await picker.getByRole('listitem').filter({ hasText: 'bytedance/seedance-2.6/text-to-video' }).waitFor();
+      await page.screenshot({ path: 'ui-models.png' });
+      await picker.getByRole('listitem').filter({ hasText: 'bytedance/seedance-2.6/text-to-video' }).getByRole('button').click();
+      await picker.waitFor({ state: 'detached' });
+      const card = page.locator('.react-flow__node').filter({ hasText: 'Seedance' });
+      await card.locator('textarea').fill(`a cat ${NAME}`);
+      await saved();
+      // The only budget of the provider is already chosen.
+      const payer = await page.getByRole('combobox', { name: /Аккаунт|Account/ }).inputValue();
+      if (payer !== budget) throw new Error(`The account is ${payer || 'empty'}`);
+      await page.getByRole('button', { name: 'Запустить', exact: true }).click();
+      await card.getByText('Готово').waitFor({ timeout: 60_000 });
+      await card.locator('img').waitFor();
+      await page.screenshot({ path: 'ui.png' });
+      // The node is of a type this page has to learn before it opens the project.
+      await page.reload();
+      await card.getByText('Готово').waitFor();
+    });
+  } else {
+    await page.screenshot({ path: 'ui.png' });
+  }
   await step('the project is deleted from the list', async () => {
     await page.getByRole('button', { name: 'К проектам' }).click();
     const card = page.getByRole('listitem').filter({ hasText: NAME });
@@ -153,6 +188,8 @@ try {
   await page.screenshot({ path: 'ui.png' });
   if (project) await fetch(`${WEB}/api/projects/${project}`, { method: 'DELETE' });
 } finally {
+  if (budget) await fetch(`${WEB}/api/keystore/${budget}`, { method: 'DELETE' });
+  await mock?.stop();
   await browser.close();
 }
 

@@ -7,6 +7,8 @@ x-backend-env: &backend-env
   S3_BUCKET: remppeg
   S3_ACCESS_KEY: ${MINIO_ROOT_USER:-remppeg}
   S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-remppeg-dev-secret}
+  # Tests only: a stand-in for fal.ai, Replicate and Gemini.
+  PROVIDERS_URL: ${PROVIDERS_URL:-}
 
 x-backend-deps: &backend-deps
   redis:
@@ -67,6 +69,8 @@ services:
     environment:
       <<: *backend-env
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      # Requests to neural networks at a time, on top of the renders.
+      REMOTE_CONCURRENCY: ${REMOTE_CONCURRENCY:-4}
       FFMPEG_THREADS: ${FFMPEG_THREADS:-4}
     volumes: [keystore:/keystore:ro]
     depends_on: *backend-deps

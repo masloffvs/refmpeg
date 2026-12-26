@@ -4,7 +4,7 @@ import {
 } from '@remppeg/node-sdk';
 import { registry } from '@remppeg/nodes';
 import {
-  createInvocation, db, enqueueJob, executeInline, findCached, jobs, mediaAssets, publishJob, runs,
+  createInvocation, db, enqueueJob, executeInline, findCached, jobs, loadModels, mediaAssets, publishJob, runs,
   toJobDTO, type Binding, type JobRow, type Outputs,
 } from '@remppeg/infra';
 import { isTerminal, type NodeStates } from '@remppeg/protocol';
@@ -26,6 +26,7 @@ async function resolveGraph(
   graph: Graph,
   forced: ReadonlySet<string> = new Set(),
 ): Promise<Map<string, Resolved>> {
+  await loadModels(graph.nodes.map((node) => node.type));
   const rows = await db.select().from(mediaAssets).where(eq(mediaAssets.projectId, projectId));
   const assets = new Map<string, MediaArtifact>();
   for (const row of rows) if (row.metadataJson) assets.set(row.id, row.metadataJson);
@@ -53,10 +54,13 @@ async function resolveGraph(
       incoming.map(async (edge) => {
         const source = byId.get(edge.source);
         const outputs = source ? (await resolveNode(source)).outputs : null;
-        return [edge.targetHandle, outputs?.[edge.sourceHandle.slice('out:'.length)]] as const;
+        const output = outputs?.[edge.sourceHandle.slice('out:'.length)];
+        // A model asked for four pictures may return three.
+        if (outputs && !output) base.error = 'Предыдущая нода не вернула этот результат';
+        return [edge.targetHandle, output] as const;
       }),
     );
-    if (base.issues.length > 0) return base;
+    if (base.issues.length > 0 || base.error) return base;
     const bound = Object.fromEntries(
       upstream.filter((entry): entry is [string, NonNullable<(typeof entry)[1]>] => !!entry[1]),
     );
@@ -170,6 +174,7 @@ export async function startRun(
       paramsJson: node.params,
       bindingsJson: bindings,
       dependsOn: [...new Set(dependsOn)],
+      remote: registry.get(node.type)!.runtime === 'remote',
       force: forced.has(node.id),
       inputHash: entry.inputHash,
       status: dependsOn.length > 0 ? 'waiting' : 'queued',
@@ -184,7 +189,7 @@ export async function startRun(
     for (const row of inserted) created.set(row.nodeId, row);
     await Promise.all(inserted.map(publishJob));
     await Promise.all(
-      inserted.filter((row) => row.status === 'queued').map((row) => enqueueJob(row.id)),
+      inserted.filter((row) => row.status === 'queued').map(enqueueJob),
     );
   }
 

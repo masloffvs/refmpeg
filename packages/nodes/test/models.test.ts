@@ -1,0 +1,101 @@
+import { expect, test } from 'bun:test';
+import { createRegistry, nodeIssues, sourcePorts, targetPorts, type AnyNodeDefinition, type Graph } from '@remppeg/node-sdk';
+import catalog from '../../../scripts/models/catalog.json' with { type: 'json' };
+import { buildInput, defineModel, falSource, readModel, readOutput, registry, replicateSource } from '../src/index.ts';
+
+const nanoBanana = registry.get('ai.nano-banana')!;
+const fal = (id: string) => readModel(falSource(catalog.fal.find((entry) => entry.endpoint_id === id)!)!);
+const replicate = (id: string) =>
+  readModel(replicateSource(catalog.replicate.find((entry) => `${entry.owner}/${entry.name}` === id)!)!);
+const handles = (node: AnyNodeDefinition) => ({
+  in: targetPorts(node).filter((port) => port.source === 'input').map((port) => port.name),
+  out: sourcePorts(node).map((port) => `${port.name}:${port.kind}`),
+});
+
+test('every model of the catalogue becomes a node', () => {
+  const nodes = [...catalog.fal.map((entry) => fal(entry.endpoint_id)), ...catalog.replicate.map((entry) => replicate(`${entry.owner}/${entry.name}`))].map(defineModel);
+  for (const node of nodes) {
+    const all = [...targetPorts(node), ...sourcePorts(node)].map((port) => port.handle);
+    expect(new Set(all).size).toBe(all.length);
+    expect(sourcePorts(node).length).toBeGreaterThan(0);
+    expect(node.paramsSchema.safeParse(node.defaults).success).toBe(true);
+    expect(node.runtime).toBe('remote');
+  }
+  expect(() => createRegistry(nodes)).not.toThrow();
+});
+
+test('a video model takes pictures and gives a video', () => {
+  const node = defineModel(fal('fal-ai/kling-video/v2.5-turbo/pro/image-to-video'));
+  expect(handles(node)).toEqual({ in: ['image_url', 'tail_image_url'], out: ['video:video'] });
+  expect(node.inputs.image_url).toMatchObject({ kind: 'image' });
+  expect(node.inputs.image_url!.optional).toBeFalsy();
+  expect(node.inputs.tail_image_url!.optional).toBe(true);
+  expect(node.params.duration!.control.type).toBe('select');
+  expect(node.validate({ ...node.defaults, prompt: ' ' })).toContain('Заполните');
+  expect(node.validate({ ...node.defaults, prompt: 'a cat' })).toBeNull();
+});
+
+test('a list of pictures becomes a growing row of inputs and goes out as an array', () => {
+  const manifest = fal('fal-ai/nano-banana/edit');
+  const node = defineModel(manifest);
+  expect(handles(node).in.slice(0, 2)).toEqual(['image_urls.1', 'image_urls.2']);
+  const [a, b] = [{ path: 'a' }, { path: 'b' }];
+  const body = buildInput(manifest, { 'image_urls.1': a, 'image_urls.3': b }, { ...node.defaults, prompt: 'x' });
+  expect(body.image_urls).toEqual([a, b]);
+  expect(body.prompt).toBe('x');
+  // Fields nobody touched and the provider has no default for are left out.
+  expect('seed' in body).toBe(false);
+});
+
+test('nested settings go where the provider expects them, untouched optional objects stay home', () => {
+  const manifest = fal('fal-ai/minimax/speech-02-hd');
+  const { defaults } = defineModel(manifest);
+  const calm = buildInput(manifest, {}, { ...defaults, text: 'hi' });
+  expect(calm.text).toBe('hi');
+  expect('pronunciation_dict' in calm).toBe(false);
+  const fast = buildInput(manifest, {}, { ...defaults, text: 'hi', 'voice_setting.speed': 1.5 }) as { voice_setting: object };
+  expect(fast.voice_setting).toMatchObject({ speed: 1.5 });
+});
+
+test('selects keep the type the provider wants', () => {
+  const manifest = replicate('nightmareai/real-esrgan');
+  expect(manifest.version).toBe('real-esrgan-version');
+  expect(typeof buildInput(manifest, {}, defineModel(manifest).defaults).scale).toBe('number');
+  expect(replicate('black-forest-labs/flux-schnell').version).toBeNull();
+});
+
+test('answers of every shape are read', () => {
+  const read = (manifest: ReturnType<typeof fal>, answer: unknown) => readOutput(manifest, answer);
+  expect(read(fal('bytedance/seedance-2.6/text-to-video'), { video: { url: 'https://v' }, seed: 5 })).toEqual({ video: 'https://v', seed: 5 });
+  expect(read(replicate('black-forest-labs/flux-schnell'), ['https://1', 'https://2'])).toEqual({ 'output.1': 'https://1', 'output.2': 'https://2' });
+  // One file where the schema promises a list.
+  expect(read(replicate('black-forest-labs/flux-schnell'), 'https://1')).toEqual({ 'output.1': 'https://1' });
+  expect(read(replicate('nightmareai/real-esrgan'), 'https://up')).toEqual({ output: 'https://up' });
+  expect(read(fal('fal-ai/trellis-2'), { model_glb: { url: 'https://glb' } })).toEqual({ model_glb: 'https://glb' });
+  const whisper = read(replicate('openai/whisper'), { transcription: 'hi', segments: [{ id: 0 }], srt_file: null });
+  expect(whisper).toEqual({ transcription: 'hi', segments: '[{"id":0}]' });
+  expect(read(replicate('openai/whisper'), null)).toEqual({});
+});
+
+test('a node that costs money does not run without an account', () => {
+  const node = defineModel(replicate('black-forest-labs/flux-schnell'));
+  const known = createRegistry([node]);
+  const graph = (account: string | null): Graph => ({
+    version: 1, edges: [],
+    nodes: [{ id: 'a', type: node.id, position: { x: 0, y: 0 }, params: { ...node.defaults, prompt: 'x', account } }],
+  });
+  const issues = (account: string | null) => nodeIssues(known, graph(account), graph(account).nodes[0]!);
+  expect(issues(null)[0]?.message).toContain('аккаунт');
+  expect(issues(crypto.randomUUID())).toEqual([]);
+});
+
+test('Nano Banana refuses what the chosen model cannot do', () => {
+  const says = (params: object) => nanoBanana.validate({ ...nanoBanana.defaults, prompt: 'x', ...params });
+  expect(says({})).toBeNull();
+  expect(says({ prompt: '' })).toContain('Prompt');
+  expect(says({ size: '8K' })).toBeNull();
+  expect(says({ size: '8K', model: 'gemini-3-pro-image' })).toContain('8K');
+  expect(says({ aspectRatio: '8:1', model: 'gemini-3-pro-image' })).toContain('8:1');
+  expect(says({ aspectRatio: '21:9', model: 'gemini-3-pro-image' })).toBeNull();
+  expect(says({ background: 'transparent', model: 'gemini-nano-banana-2.1' })).toContain('Фон');
+});

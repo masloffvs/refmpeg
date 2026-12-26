@@ -70,14 +70,22 @@ export function MenuItem({ icon, label, hint, danger, disabled, onClick }: {
   );
 }
 
-export function Dialog({ title, onClose, children }: { title: string; onClose(): void; children: ReactNode }) {
+export function Dialog({ title, wide, onClose, children }: {
+  title: string;
+  wide?: boolean;
+  onClose(): void;
+  children: ReactNode;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => ref.current?.showModal(), []);
   return (
     <dialog
       ref={ref}
       onClose={onClose}
-      className="m-auto w-96 max-w-[calc(100vw-2rem)] animate-enter rounded-3xl bg-surface-container-high p-6 text-on-surface backdrop:bg-scrim/60"
+      className={cx(
+        'm-auto max-w-[calc(100vw-2rem)] animate-enter rounded-3xl bg-surface-container-high p-6 text-on-surface backdrop:bg-scrim/60',
+        wide ? 'w-3xl' : 'w-96',
+      )}
     >
       <h2 className="text-title-lg">{title}</h2>
       {children}

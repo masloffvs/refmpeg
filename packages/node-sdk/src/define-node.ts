@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { FFmpegCommand } from './ffmpeg.ts';
-import type { MediaInfo } from './media.ts';
+import type { MediaInfo, MediaKind } from './media.ts';
 import type { InputValues, OutputValues, PortMap } from './port.ts';
 import type { ParamMap, ParamValues, StoredParams } from './param.ts';
 
@@ -10,6 +10,7 @@ export const NODE_CATEGORIES = {
   transform: { label: 'Трансформация', icon: 'material-symbols:transform-rounded' },
   color: { label: 'Цвет и эффекты', icon: 'material-symbols:palette-outline-rounded' },
   composite: { label: 'Композитинг', icon: 'material-symbols:layers-outline-rounded' },
+  ai: { label: 'Нейросети', icon: 'material-symbols:neurology-outline-rounded' },
   audio: { label: 'Звук', icon: 'material-symbols:graphic-eq-rounded' },
   adapter: { label: 'Адаптеры', icon: 'material-symbols:sync-alt-rounded' },
   value: { label: 'Значения', icon: 'material-symbols:data-object-rounded' },
@@ -25,6 +26,17 @@ export interface NodeMeta {
   description: string;
 }
 
+/** A request to a neural network of a provider whose keys are in the keystore. */
+export interface ModelCall {
+  provider: 'fal' | 'replicate' | 'gemini';
+  /** The budget that pays. */
+  accountId: string;
+  model: string;
+  version?: string | null;
+  /** The provider's own JSON. A `MediaFile` anywhere inside is uploaded and replaced by its URL. */
+  input: Record<string, unknown>;
+}
+
 /** Everything a node may touch while it runs. Implemented by the worker. */
 export interface ProcessingContext {
   /** Aborted when the user cancels the run. ffmpeg()/ffprobe() already honour it. */
@@ -35,6 +47,13 @@ export interface ProcessingContext {
   tempFile(extension: string): string;
   /** Writes a text file into the job directory: filter textfiles, concat lists. */
   writeText(extension: string, content: string): Promise<string>;
+  /**
+   * Only for `runtime: 'remote'`. Resolves with the output JSON as the provider sent it. A paid
+   * request survives a crash of the worker: the next attempt picks up the same one.
+   */
+  callModel(call: ModelCall): Promise<unknown>;
+  /** Saves a file the model returned, an https or a data URL, and returns its path. */
+  download(url: string, kind: MediaKind): Promise<string>;
   /** 0–100. ffmpeg() reports by itself; call this only for non-ffmpeg work. */
   reportProgress(percent: number): void;
 }
@@ -51,8 +70,9 @@ export interface NodeSpec<
   /**
    * `worker` (default) goes through the queue. `inline` nodes never touch ffmpeg and are
    * evaluated by the API while planning; returning an input's path forwards that file as is.
+   * `remote` nodes mostly wait for somebody else's server, so they never hold up a render.
    */
-  runtime?: 'worker' | 'inline';
+  runtime?: 'worker' | 'inline' | 'remote';
   meta: NodeMeta;
   inputs: I;
   outputs: O;
@@ -74,7 +94,7 @@ export interface NodeDefinition<
 > {
   readonly id: Id;
   readonly version: number;
-  readonly runtime: 'worker' | 'inline';
+  readonly runtime: 'worker' | 'inline' | 'remote';
   readonly meta: NodeMeta;
   readonly inputs: I;
   readonly outputs: O;
@@ -108,7 +128,8 @@ export interface AnyNodeDefinition extends Omit<
 const mapValues = <T, R>(source: Readonly<Record<string, T>>, fn: (value: T) => R) =>
   Object.fromEntries(Object.entries(source).map(([key, value]) => [key, fn(value)]));
 
-const ID_PATTERN = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
+/** `video.trim` for built-in nodes, `fal:fal-ai/flux/dev` for models from a catalogue. */
+const ID_PATTERN = /^([a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+|[a-z]+:[\w./-]+)$/;
 
 export function defineNode<
   const Id extends string,

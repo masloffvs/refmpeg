@@ -136,6 +136,23 @@ export interface KeyAccountDTO {
   } | null;
 }
 
+/* ── Catalogues of neural networks ───────────────────────────────────────── */
+
+export interface CatalogModelDTO {
+  provider: 'fal' | 'replicate';
+  /** The name at the provider, e.g. `fal-ai/flux/dev`. */
+  model: string;
+  title: string;
+  description: string;
+  category: string;
+  imageUrl: string | null;
+}
+const catalogProvider = z.enum(['fal', 'replicate']);
+export const searchCatalogSchema = z.object({ provider: catalogProvider, query: z.string().trim().max(200).default('') });
+export const addModelSchema = z
+  .object({ provider: catalogProvider, model: z.string().trim().max(200).regex(/^[\w.-]+(\/[\w.-]+)+$/, 'Нужно имя вида автор/модель') })
+  .refine(({ model }) => !model.split('/').some((part) => /^\.+$/.test(part)), 'Нужно имя вида автор/модель');
+
 const accountName = z.string().trim().min(1, 'Введите название').max(60);
 const proxyText = z.string().trim().min(1, 'Введите адрес прокси').max(1000);
 export const createKeyAccountSchema = z.object({

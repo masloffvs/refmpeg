@@ -34,6 +34,29 @@ export function keyErrorFrom(status: number, body: string, retryAfter: string | 
   return null;
 }
 
+const BLOCKED = /location is not supported|unsupported_country|geo-restriction/i;
+
+/** What a refusal says, in the words of the provider: their messages name the field that is wrong. */
+export function refusalText(status: number, body: string): string {
+  if (BLOCKED.test(body)) return 'сервис не работает в этой стране, нужен прокси';
+  const text = (value: unknown): string => {
+    if (typeof value === 'string') return value;
+    if (Array.isArray(value)) return value.map(text).filter(Boolean).join('; ');
+    if (typeof value !== 'object' || value === null) return '';
+    const { detail, msg, message, error, title, loc } = value as Record<string, unknown>;
+    const field = Array.isArray(loc) ? loc.filter((part) => part !== 'body').join('.') : '';
+    const said = [detail, msg, message, error, title].map(text).find(Boolean) ?? '';
+    return field && said ? `${field}: ${said}` : said;
+  };
+  try {
+    const said = text(JSON.parse(body));
+    if (said) return said.slice(0, 600);
+  } catch {
+    // Not JSON: a gateway page, of no use to anybody.
+  }
+  return `ответ ${status}`;
+}
+
 /** A free request that only answers to a valid key. */
 const CHECKS: Record<ProviderId, ((key: string) => [url: string, headers: Record<string, string>]) | null> = {
   fal: (key) => ['https://api.fal.ai/v1/models?limit=1', { authorization: `Key ${key}` }],
@@ -55,8 +78,5 @@ export async function checkKey(provider: ProviderId, key: string, fetch: Fetch):
   const refused = keyErrorFrom(response.status, body, response.headers.get('retry-after'));
   if (refused) throw refused;
   if (response.ok || /missing_permissions/i.test(body)) return true;
-  if (/location is not supported|unsupported_country|geo-restriction/i.test(body)) {
-    throw new Error('сервис не работает в этой стране, нужен прокси');
-  }
-  throw new Error(`провайдер ответил ${response.status}`);
+  throw new Error(BLOCKED.test(body) ? refusalText(response.status, body) : `провайдер ответил ${response.status}`);
 }

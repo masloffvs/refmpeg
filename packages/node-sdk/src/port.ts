@@ -21,8 +21,11 @@ export interface PortDef<
   readonly accepts: readonly A[];
   readonly label: string;
   readonly optional: O;
-  /** Part of `Port.sequence()`: optional ones stay hidden until the port before them is linked. */
-  readonly sequence: boolean;
+  /**
+   * Name of the list this port is an item of. Optional items stay hidden until the one before
+   * them is linked (or, for outputs, until the node has produced that many).
+   */
+  readonly sequence: string | null;
   readonly description: string | undefined;
   /** Validates the runtime value of an input port. */
   readonly schema: z.ZodType;
@@ -59,15 +62,16 @@ const port =
   <const T extends PortOptions>(options: T): PortDef<K, K | AcceptedBy<T>, OptionalOf<T>> => {
     const accepts = [...new Set<PortKind>([kind, ...(options.accepts ?? [])])] as (K | AcceptedBy<T>)[];
     const base = runtimeSchema(accepts);
+    const output = kind === 'number' ? z.number() : z.string().min(kind === 'string' ? 0 : 1);
     return {
       kind,
       accepts,
       label: options.label,
       optional: (options.optional ?? false) as OptionalOf<T>,
-      sequence: false,
+      sequence: null,
       description: options.description,
       schema: options.optional ? base.optional() : base,
-      outputSchema: kind === 'number' ? z.number() : z.string().min(kind === 'string' ? 0 : 1),
+      outputSchema: options.optional ? output.optional() : output,
     };
   };
 
@@ -89,10 +93,32 @@ export type SequencePorts<K extends PortKind> = {
 function sequence<K extends PortKind>(kind: K, options: { label: string }): SequencePorts<K> {
   const ports = SEQUENCE.map((name, i) => {
     const label = `${options.label} ${name.toUpperCase()}`;
-    return [name, { ...port(kind)({ label, optional: i >= 2 }), sequence: true }];
+    return [name, { ...port(kind)({ label, optional: i >= 2 }), sequence: kind }];
   });
   return Object.fromEntries(ports) as SequencePorts<K>;
 }
+
+/** Ports `<name>.1` to `<name>.<max>` that show up one by one. Read them with `inList()`. */
+function list<K extends PortKind>(
+  kind: K,
+  name: string,
+  options: PortOptions & { max: number; /** How many must be linked. */ min?: number },
+): Record<string, PortDef<K, PortKind, true>> {
+  const { max, min = 0, label, ...rest } = options;
+  const ports = Array.from({ length: max }, (_, i) => [
+    `${name}.${i + 1}`,
+    { ...port(kind)({ ...rest, label: max > 1 ? `${label} ${i + 1}` : label, optional: i >= min }), sequence: name },
+  ]);
+  return Object.fromEntries(ports) as Record<string, PortDef<K, PortKind, true>>;
+}
+
+/** The linked items of `Port.list()` in order, without the gaps. */
+export const inList = <T>(inputs: Readonly<Record<string, T | undefined>>, name: string): T[] =>
+  Object.keys(inputs)
+    .filter((key) => /^\d+$/.test(key.slice(name.length + 1)) && key.startsWith(`${name}.`))
+    .sort((a, b) => Number(a.slice(name.length + 1)) - Number(b.slice(name.length + 1)))
+    .map((key) => inputs[key])
+    .filter((value) => value !== undefined) as T[];
 
 /** The linked inputs of `Port.sequence()` from A to Z, without the gaps. */
 export const inSequence = <T>(inputs: { readonly [N in SequenceName]?: T | undefined }): T[] =>
@@ -105,6 +131,7 @@ export const Port = {
   number: port('number'),
   string: port('string'),
   sequence,
+  list,
 } as const;
 
 export type PortMap = Readonly<Record<string, PortDef>>;
@@ -116,5 +143,7 @@ export type InputValues<I extends PortMap> = {
 };
 
 export type OutputValues<O extends PortMap> = {
-  [N in keyof O]: O[N] extends PortDef<infer K, PortKind, boolean> ? ProducedValue<K> : never;
+  [N in keyof O]: O[N] extends PortDef<infer K, PortKind, infer Opt>
+    ? ProducedValue<K> | (Opt extends true ? undefined : never)
+    : never;
 };

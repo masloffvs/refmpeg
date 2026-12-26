@@ -1,7 +1,6 @@
 import { NODE_CATEGORIES, sourcePorts, targetPorts, type AnyNodeDefinition, type NodeCategory } from '@remppeg/node-sdk';
-import { registry } from '@remppeg/nodes';
 import { useState, type DragEvent, type KeyboardEvent } from 'react';
-import { useEditor, type LooseEnd } from '../store/editor.ts';
+import { useDefinition, useEditor, type LooseEnd } from '../store/editor.ts';
 import { cx, Icon } from '../ui/controls.tsx';
 import { KIND } from './kinds.ts';
 
@@ -10,22 +9,25 @@ export const NODE_MIME = 'application/x-remppeg-node';
 /** Nodes that could take the other end of a loose link; all of them when there is none. */
 function useCandidates(end: LooseEnd | null): AnyNodeDefinition[] {
   const type = useEditor((state) => state.nodes.find((node) => node.id === end?.node)?.data.type);
-  const from = registry.get(type ?? '');
-  if (!end || !from) return [...registry.all];
+  const from = useDefinition(type);
+  const all = useEditor((state) => state.definitions);
+  if (!end || !from) return [...all];
   if (end.type === 'source') {
     const kind = sourcePorts(from).find((port) => port.handle === end.handle)?.kind;
-    return registry.all.filter((node) => targetPorts(node).some((port) => kind && port.accepts.includes(kind)));
+    return all.filter((node) => targetPorts(node).some((port) => kind && port.accepts.includes(kind)));
   }
   const accepts = targetPorts(from).find((port) => port.handle === end.handle)?.accepts ?? [];
-  return registry.all.filter((node) => sourcePorts(node).some((port) => accepts.includes(port.kind)));
+  return all.filter((node) => sourcePorts(node).some((port) => accepts.includes(port.kind)));
 }
 
 /** Searchable node list, shared by the side panel and the context menu. */
-export function NodeCatalog({ end = null, autoFocus = false, draggable = false, onPick }: {
+export function NodeCatalog({ end = null, autoFocus = false, draggable = false, onPick, onBrowse }: {
   end?: LooseEnd | null;
   autoFocus?: boolean;
   draggable?: boolean;
   onPick(type: string): void;
+  /** Opens the catalogues of neural networks. */
+  onBrowse(): void;
 }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -66,6 +68,14 @@ export function NodeCatalog({ end = null, autoFocus = false, draggable = false, 
           className="h-10 w-full rounded-full bg-surface-container-highest pr-3 pl-10 outline-none placeholder:text-on-surface-variant focus:ring-2 focus:ring-primary"
         />
       </div>
+      <button
+        type="button"
+        onClick={onBrowse}
+        className="state-layer mx-2 mt-1 flex h-10 shrink-0 items-center gap-3 rounded-full bg-secondary-container px-3 text-left text-label text-on-secondary-container"
+      >
+        <Icon name="material-symbols:neurology-outline-rounded" />
+        <span className="truncate">Модели fal.ai и Replicate…</span>
+      </button>
       <div className="min-h-0 overflow-y-auto pb-2">
         {groups.map(({ category, nodes }) => (
           <section key={category}>

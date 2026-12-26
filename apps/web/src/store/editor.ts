@@ -1,11 +1,11 @@
 import {
   checkConnection, nodeIssues, sourcePorts, targetPorts, withDescendants,
-  type Graph, type GraphNode, type PortKind,
+  type AnyNodeDefinition, type Graph, type GraphNode, type PortKind,
 } from '@remppeg/node-sdk';
-import { registry } from '@remppeg/nodes';
+import { defineModel, registry, type ModelManifest } from '@remppeg/nodes';
 import {
   isRegression, isTerminal,
-  type AssetDTO, type JobDTO, type NodeStateDTO, type NodeStates, type OutputsDTO,
+  type AssetDTO, type JobDTO, type KeyAccountDTO, type NodeStateDTO, type NodeStates, type OutputsDTO,
 } from '@remppeg/protocol';
 import type { Edge, EdgeChangeset, Node, NodeChangeset, XYPosition } from '@xyflow/react';
 import { create } from 'zustand';
@@ -32,6 +32,10 @@ interface EditorState extends Snapshot {
   previews: Record<string, OutputsDTO>;
   assets: Record<string, AssetDTO>;
   uploads: Record<string, number>;
+  /** Everything that can be put on the canvas: built-in nodes and models from the catalogues. */
+  definitions: readonly AnyNodeDefinition[];
+  /** Budgets that can pay for a model. */
+  accounts: KeyAccountDTO[];
   past: Snapshot[];
   future: Snapshot[];
 }
@@ -44,11 +48,27 @@ export const useEditor = create<EditorState>(() => ({
   previews: {},
   assets: {},
   uploads: {},
+  definitions: registry.all,
+  accounts: [],
   past: [],
   future: [],
 }));
 
 const { getState: get, setState: set } = useEditor;
+
+/** Follows the registry, which grows while the editor is open. */
+export const useDefinition = (type: string | undefined) => useEditor(() => registry.get(type ?? ''));
+
+export function learnModels(manifests: readonly ModelManifest[]): void {
+  for (const manifest of manifests) {
+    try {
+      registry.add(defineModel(manifest));
+    } catch (error) {
+      console.warn(`${manifest.type} cannot be a node`, error);
+    }
+  }
+  set({ definitions: registry.all });
+}
 
 /* ── Graph ⇄ canvas ──────────────────────────────────────────────────────── */
 
@@ -182,9 +202,23 @@ export function changeEdges(changes: EdgeChangeset<FlowEdge>): void {
 /** Not randomUUID(): browsers hide it on plain http, unless the address is localhost. */
 const newId = () => crypto.getRandomValues(new Uint32Array(1))[0]!.toString(16).padStart(8, '0');
 
+/**
+ * The budget for a new node: the one its neighbours already spend, or the only one there is.
+ * Between several nothing is guessed, because they exist to be kept apart.
+ */
+function defaultAccount(provider: string): string | null {
+  const { accounts, nodes } = get();
+  const own = accounts.filter((account) => account.provider === provider);
+  const used = new Set(nodes.map((node) => node.data.params.account));
+  const inUse = own.filter((account) => used.has(account.id));
+  return (inUse.length === 1 ? inUse : own.length === 1 ? own : [])[0]?.id ?? null;
+}
+
 function insertNode(type: string, position: XYPosition, params: Record<string, unknown>): string {
   const definition = registry.get(type)!;
-  const node = toFlowNode({ id: newId(), type, position, params: { ...definition.defaults, ...params } });
+  const payer = definition.params.account?.control;
+  const account = payer?.type === 'account' ? { account: defaultAccount(payer.provider) } : {};
+  const node = toFlowNode({ id: newId(), type, position, params: { ...definition.defaults, ...account, ...params } });
   const { nodes, edges } = get();
   set(
     withIssues({

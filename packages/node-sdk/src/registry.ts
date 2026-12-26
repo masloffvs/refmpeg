@@ -2,8 +2,11 @@ import type { AnyNodeDefinition } from './define-node.ts';
 import type { PortKind } from './media.ts';
 
 export interface NodeRegistry {
+  /** Built-in nodes first, then the added models. */
   readonly all: readonly AnyNodeDefinition[];
   get(type: string): AnyNodeDefinition | undefined;
+  /** Adds a model from a catalogue, or replaces it with a newer description. */
+  add(definition: AnyNodeDefinition): void;
   /** Adapter nodes that turn `from` into `to`, best offered when a connection is refused. */
   adapters(from: PortKind, to: readonly PortKind[]): AnyNodeDefinition[];
 }
@@ -15,8 +18,11 @@ export function createRegistry(definitions: readonly AnyNodeDefinition[]): NodeR
     byId.set(definition.id, definition);
   }
   return {
-    all: definitions,
+    get all() {
+      return [...byId.values()];
+    },
     get: (type) => byId.get(type),
+    add: (definition) => void byId.set(definition.id, definition),
     adapters: (from, to) =>
       definitions.filter(
         (definition) =>

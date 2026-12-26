@@ -1,6 +1,7 @@
 import type { Graph } from '@remppeg/node-sdk';
+import type { ModelManifest } from '@remppeg/nodes';
 import type {
-  AssetDTO, JobDTO, KeyAccountDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProviderId, RunResultDTO,
+  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProviderId, RunResultDTO,
   SystemDTO, Viewport,
 } from '@remppeg/protocol';
 
@@ -60,6 +61,12 @@ export const api = {
   addKey: (accountId: string, key: string) => request<KeyAccountDTO>('POST', `/keystore/${accountId}/keys`, { key }),
   checkKey: (id: string) => request<KeyAccountDTO>('POST', `/keys/${id}/check`),
   deleteKey: (id: string) => request<void>('DELETE', `/keys/${id}`),
+
+  models: () => request<ModelManifest[]>('GET', '/models'),
+  searchModels: (provider: CatalogModelDTO['provider'], query: string) =>
+    request<CatalogModelDTO[]>('GET', `/catalog?${new URLSearchParams({ provider, query })}`),
+  addModel: (provider: CatalogModelDTO['provider'], model: string) =>
+    request<ModelManifest>('POST', '/models', { provider, model }),
 
   system: () => request<SystemDTO>('GET', '/system'),
   downloadUrl: (inputHash: string, output: string, name: string) =>

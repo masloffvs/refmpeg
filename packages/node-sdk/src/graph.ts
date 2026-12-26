@@ -5,7 +5,8 @@ import type { NodeRegistry } from './registry.ts';
 
 export const graphNodeSchema = z.object({
   id: z.string().min(1).max(64),
-  type: z.string().min(1).max(64),
+  // A model from a catalogue carries its full name.
+  type: z.string().min(1).max(256),
   position: z.object({ x: z.number(), y: z.number() }),
   params: z.record(z.string(), z.unknown()),
 });
@@ -41,13 +42,16 @@ export interface TargetPort {
   kind: PortKind;
   accepts: readonly PortKind[];
   optional: boolean;
-  sequence: boolean;
+  sequence: string | null;
 }
 export interface SourcePort {
   handle: string;
   name: string;
   label: string;
   kind: PortKind;
+  /** The node may finish without it. */
+  optional: boolean;
+  sequence: string | null;
 }
 
 /** Everything an edge can end at: declared inputs plus connectable params. */
@@ -72,17 +76,34 @@ export function targetPorts(definition: AnyNodeDefinition): TargetPort[] {
       kind: param.connectable,
       accepts: [param.connectable],
       optional: true,
-      sequence: false,
+      sequence: null,
     });
   }
   return ports;
 }
 
-/** What the canvas shows: a sequence ends with one free port after the last linked one. */
+/** What the canvas shows: a list of inputs ends with one free port after the last linked one. */
 export function visiblePorts(ports: readonly TargetPort[], linked: readonly string[]): TargetPort[] {
-  const last = ports.findLastIndex((port) => port.sequence && linked.includes(port.handle));
-  return ports.filter((port, i) => !port.sequence || !port.optional || i <= last + 1);
+  return ports.filter((port) => {
+    if (!port.sequence || !port.optional) return true;
+    const list = ports.filter((other) => other.sequence === port.sequence);
+    return list.indexOf(port) <= list.findLastIndex((other) => linked.includes(other.handle)) + 1;
+  });
 }
+
+/** A list of outputs shows its first item, everything linked and everything there is a result for. */
+export const visibleOutputs = (
+  ports: readonly SourcePort[],
+  linked: readonly string[],
+  produced: readonly string[],
+): SourcePort[] =>
+  ports.filter(
+    (port) =>
+      !port.sequence ||
+      port === ports.find((other) => other.sequence === port.sequence) ||
+      linked.includes(port.handle) ||
+      produced.includes(port.name),
+  );
 
 export const sourcePorts = (definition: AnyNodeDefinition): SourcePort[] =>
   Object.entries(definition.outputs).map(([name, port]) => ({
@@ -90,6 +111,8 @@ export const sourcePorts = (definition: AnyNodeDefinition): SourcePort[] =>
     name,
     label: port.label,
     kind: port.kind,
+    optional: port.optional,
+    sequence: port.sequence,
   }));
 
 /* ── Traversal ───────────────────────────────────────────────────────────── */
@@ -227,6 +250,11 @@ export function nodeIssues(registry: NodeRegistry, graph: Graph, node: GraphNode
     const value = node.params[name] ?? param.default;
     if (param.control.type === 'asset' && value === null) {
       messages.push(`Выберите файл: «${param.label}»`);
+      valid = false;
+      continue;
+    }
+    if (param.control.type === 'account' && value === null) {
+      messages.push('Выберите аккаунт, который платит за запрос');
       valid = false;
       continue;
     }

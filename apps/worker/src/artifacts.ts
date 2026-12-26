@@ -4,7 +4,7 @@ import { storage } from '@remppeg/infra';
 import { probe, runFFmpeg } from './ffmpeg-runner.ts';
 import { isBrowserPlayable } from './playable.ts';
 
-const MIME: Record<string, string> = {
+export const MIME: Record<string, string> = {
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
   '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
   '.ogg': 'audio/ogg', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',

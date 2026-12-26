@@ -4,12 +4,13 @@
  * run at the same time, each in a project of its own that is deleted afterwards.
  */
 import { targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
-import { registry } from '../packages/nodes/src/index.ts';
+import { defineModel, registry, type ModelManifest } from '../packages/nodes/src/index.ts';
 import type {
-  AssetDTO, JobDTO, KeyAccountDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, RunResultDTO,
+  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, RunResultDTO,
   SystemDTO,
 } from '../packages/protocol/src/index.ts';
 import { fixture, mark } from './fixture.ts';
+import { startMock, type Mock } from './models/mock.ts';
 
 const WEB = process.env.WEB_URL ?? 'http://localhost:8090';
 /** Generous: a CI runner has a third of the cores of a workstation. */
@@ -114,7 +115,9 @@ const build = (...specs: Spec[]): Graph => ({
   nodes: specs.map(([id, type, params = {}], i) => ({ id, type, params, position: { x: i * 320, y: 0 } })),
   edges: specs.flatMap(([target, , , links = {}]) =>
     Object.entries(links).map(([targetHandle, from]) => {
-      const [source, output] = from.split('.') as [string, string];
+      // Outputs of a list have a dot of their own: `flux.output.1`.
+      const dot = from.indexOf('.');
+      const [source, output] = [from.slice(0, dot), from.slice(dot + 1)];
       return { id: `${from}→${target}.${targetHandle}`, source, sourceHandle: `out:${output}`, target, targetHandle };
     }),
   ),
@@ -200,7 +203,9 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['gif', 'output.gif', { width: 160 }, src],
   );
   const covered = new Set(graph.nodes.map((node) => node.type));
-  check('nodes: every registered node is exercised', registry.all.every((d) => covered.has(d.id)), registry.all.filter((d) => !covered.has(d.id)).map((d) => d.id));
+  // Those that cost money have a scenario of their own.
+  const local = registry.all.filter((definition) => definition.runtime !== 'remote');
+  check('nodes: every registered node is exercised', local.every((d) => covered.has(d.id)), local.filter((d) => !covered.has(d.id)).map((d) => d.id));
   await p.save(graph);
   const { status, jobs, state } = await p.run();
   check('nodes: the run completes', status === 'completed', status);
@@ -513,6 +518,126 @@ async function proxies() {
   }
 }
 
+/** Models of fal.ai, Replicate and Gemini, answered by a stand-in: see models/mock.ts. */
+async function models(p: Project, { events }: Mock, picture: File, tone: File) {
+  const run = crypto.randomUUID().slice(0, 8);
+  const accounts: Record<string, string> = {};
+  const account = async (provider: 'fal' | 'replicate' | 'gemini', ...names: string[]) => {
+    const { id } = await http<KeyAccountDTO>('POST', '/keystore', { provider, name: `e2e models ${provider} ${run}` }, 201);
+    accounts[provider] = id;
+    for (const name of names) await http('POST', `/keystore/${id}/keys`, { key: `${name}-${crypto.randomUUID()}` }, 201);
+  };
+  const submits = (text: string) => events.filter((e) => e.event === 'submit' && JSON.stringify(e.input).includes(text));
+  try {
+    // The key without money is the older one, so it is asked first.
+    await Promise.all([account('fal', 'fal-poor', 'fal-rich'), account('replicate', 'rep-only'), account('gemini', 'gem-only')]);
+
+    const found = await http<CatalogModelDTO[]>('GET', '/catalog?provider=fal&query=kling');
+    check('models: the catalogue of fal is searched', found.length === 1 && found[0]!.model.includes('kling'), found);
+    const official = await http<CatalogModelDTO[]>('GET', '/catalog?provider=replicate&query=');
+    check('models: Replicate starts with its official models', official.some((model) => model.model === 'black-forest-labs/flux-schnell'), official);
+    await http('POST', '/models', { provider: 'replicate', model: 'nobody/nothing' }, 422);
+
+    const wanted = [
+      ['fal', 'fal-ai/kling-video/v2.5-turbo/pro/image-to-video'], ['fal', 'fal-ai/nano-banana/edit'],
+      ['fal', 'bytedance/seedance-2.6/text-to-video'], ['fal', 'fal-ai/moondream3-preview/detect'],
+      ['fal', 'fal-ai/trellis-2'], ['fal', 'fal-ai/minimax/speech-02-hd'],
+      ['replicate', 'black-forest-labs/flux-schnell'], ['replicate', 'nightmareai/real-esrgan'],
+      ['replicate', 'openai/whisper'], ['replicate', 'google/nano-banana'],
+    ] as const;
+    const manifests = await Promise.all(wanted.map(([provider, model]) => http<ModelManifest>('POST', '/models', { provider, model })));
+    const listed = await http<ModelManifest[]>('GET', '/models');
+    check('models: added ones are remembered', manifests.every(({ type }) => listed.some((model) => model.type === type)));
+    const node = (id: string, type: string, params: object, links: Record<string, string> = {}): Spec => {
+      const definition = type === 'ai.nano-banana' ? registry.get(type)! : defineModel(manifests.find((model) => model.type === type)!);
+      return [id, type, { ...definition.defaults, account: accounts[type.startsWith('ai.') ? 'gemini' : type.split(':')[0]!], ...params }, links];
+    };
+
+    const [image, sound] = await Promise.all([p.upload(picture), p.upload(tone)]);
+    const pic: Spec = ['pic', 'source.image', { asset: image!.id }];
+    const FLUX = 'replicate:black-forest-labs/flux-schnell', EDIT = 'fal:fal-ai/nano-banana/edit';
+    const graph = build(
+      pic,
+      ['tone', 'source.audio', { asset: sound!.id }],
+      ['words', 'value.text', { value: `kling ${run}` }],
+      node('kling', 'fal:fal-ai/kling-video/v2.5-turbo/pro/image-to-video', {}, { 'in:image_url': 'pic.image', 'param:prompt': 'words.value' }),
+      node('edit', EDIT, { prompt: `edit ${run}` }, { 'in:image_urls.1': 'pic.image', 'in:image_urls.2': 'flux.output.1' }),
+      node('seedance', 'fal:bytedance/seedance-2.6/text-to-video', { prompt: `seedance ${run}` }),
+      node('detect', 'fal:fal-ai/moondream3-preview/detect', { prompt: `detect ${run}` }, { 'in:image_url': 'pic.image' }),
+      node('mesh', 'fal:fal-ai/trellis-2', { seed: Math.floor(Math.random() * 1e6) }, { 'in:image_url': 'pic.image' }),
+      node('speech', 'fal:fal-ai/minimax/speech-02-hd', { text: `speech ${run}` }),
+      node('flux', FLUX, { prompt: `flux ${run}` }),
+      node('upscale', 'replicate:nightmareai/real-esrgan', {}, { 'in:image': 'flux.output.1' }),
+      node('whisper', 'replicate:openai/whisper', { initial_prompt: `whisper ${run}` }, { 'in:audio': 'tone.audio' }),
+      node('banana', 'ai.nano-banana', { prompt: `banana ${run}`, aspectRatio: '16:9' }, { 'in:images.1': 'pic.image' }),
+      ['trim', 'video.trim', { start: 0, end: 0.5 }, { 'in:video': 'kling.video' }],
+      // The second picture never comes: flux returns one.
+      ['missing', 'color.blur', { radius: 3 }, { 'in:video': 'second.video' }],
+      ['second', 'adapter.image-to-video', { duration: 1 }, { 'in:image': 'flux.output.2' }],
+    );
+    await p.save(graph);
+    const { state, jobs } = await p.run();
+    const kind = (id: string, name: string) => state[id]?.outputs?.[name]?.kind;
+    const value = (id: string, name: string) => {
+      const artifact = state[id]?.outputs?.[name];
+      return artifact && 'value' in artifact ? artifact.value : undefined;
+    };
+    const failed = jobs.filter((job) => job.status === 'error').map((job) => [job.nodeId, job.error]);
+    check('models: video, picture and sound come back as files', kind('kling', 'video') === 'video' && kind('upscale', 'output') === 'image' && kind('speech', 'audio') === 'audio' && kind('seedance', 'video') === 'video', failed);
+    check('models: a result goes on into ffmpeg nodes', near(media(state.trim?.outputs)?.info.duration, 0.5), state.trim);
+    check('models: a list of results gets an output each', kind('edit', 'images.1') === 'image' && kind('edit', 'images.2') === 'image' && !state.edit?.outputs?.['images.3'], state.edit);
+    check('models: text, numbers and data come out as values', value('whisper', 'transcription') === 'hello there' && value('seedance', 'seed') === 7 && String(value('detect', 'objects')).includes('x_min'), [state.whisper, state.detect]);
+    check('models: a 3D model comes out as a link', String(value('mesh', 'model_glb')).endsWith('model.glb'), state.mesh);
+    check('models: Nano Banana draws', kind('banana', 'image') === 'image' && value('banana', 'text') === 'Here it is', state.banana);
+    check('models: a result the model did not return is named', state.second?.error === 'Предыдущая нода не вернула этот результат' && !state.second.outputs, state.second);
+
+    const kling = submits(`kling ${run}`)[0]?.input;
+    check('models: a local file is uploaded and sent as a link', String(kling?.image_url).startsWith('https://files.mock/') && kling?.tail_image_url === undefined, kling);
+    check('models: several pictures are sent as an array', submits(`edit ${run}`)[0]?.input?.image_urls?.length === 2, submits(`edit ${run}`)[0]?.input);
+    check('models: files keep their type and the key stays out of signed links', events.some((e) => e.event === 'upload' && e.type === 'image/png' && e.size === picture.size) && !events.some((e) => e.leaked), events.filter((e) => e.event === 'upload'));
+    const banana = events.find((e) => e.provider === 'gemini' && e.input[0].text.includes(run));
+    check('models: Gemini gets the picture inside the request', banana?.input[1]?.mime === 'image/png' && banana?.format?.aspect_ratio === '16:9', banana);
+    check('models: a community model runs by version', events.some((e) => e.event === 'submit' && e.model === 'whisper-version'));
+    check('money: a key without money is replaced by the next one', events.some((e) => e.event === 'refused') && events.every((e) => e.provider !== 'fal' || e.event !== 'submit' || e.key === 'fal-rich'));
+    check('money: a rate limit is waited out', events.some((e) => e.event === 'limited') && submits(`flux ${run}`).length === 1);
+    check('money: nothing is asked twice', ['kling', 'edit', 'seedance', 'detect', 'speech', 'flux', 'whisper', 'banana'].every((name) => submits(`${name} ${run}`).length === 1), events.filter((e) => e.event === 'submit').map((e) => e.model));
+
+    const paid = events.filter((e) => e.event === 'submit').length;
+    const again = await p.run(['kling', 'edit', 'banana', 'whisper']);
+    check('money: a second run takes everything from the cache', again.runId === null && events.filter((e) => e.event === 'submit').length === paid, again.jobs);
+
+    // One graph for everything that goes wrong.
+    await p.save(build(
+      pic,
+      node('flaky', EDIT, { prompt: `flaky ${run}` }, { 'in:image_urls.1': 'pic.image' }),
+      node('forbidden', EDIT, { prompt: `forbidden ${run}` }, { 'in:image_urls.1': 'pic.image' }),
+      node('outage', EDIT, { prompt: `outage ${run}` }, { 'in:image_urls.1': 'pic.image' }),
+      node('broken', FLUX, { prompt: `forbidden ${run}` }),
+      node('shy', 'ai.nano-banana', { prompt: `forbidden ${run}` }),
+      node('mismatch', 'replicate:google/nano-banana', { prompt: `mismatch ${run}` }),
+      node('unpaid', FLUX, { prompt: 'x', account: null }),
+    ));
+    const bad = await p.run();
+    const error = (id: string) => String(bad.state[id]?.error);
+    check('money: a failed download does not buy the result again', bad.state.flaky?.outputs && events.some((e) => e.event === 'flaky') && submits(`flaky ${run}`).length === 1, bad.state.flaky);
+    check('models: a refusal is shown in the words of the provider', error('forbidden').includes('content checker') && error('broken').includes('CUDA') && error('shy').includes('cannot draw'), [error('forbidden'), error('broken'), error('shy')]);
+    check('money: an unclear answer is not repeated', error('outage').includes('проверьте расходы') && events.filter((e) => e.event === 'outage').length === 1, error('outage'));
+    check('money: an unexpected file is not lost', error('mismatch').includes('видео') && error('mismatch').includes('https://files.mock/clip.mp4'), error('mismatch'));
+    check('money: without an account nothing starts', bad.issues.some((issue) => issue.nodeId === 'unpaid') && !bad.jobs.some((job) => job.nodeId === 'unpaid'), bad.issues);
+
+    await p.save(build(pic, node('f', EDIT, { prompt: `forever ${run} a` }, { 'in:image_urls.1': 'pic.image' }), node('r', FLUX, { prompt: `forever ${run} b` })));
+    const { runId } = await p.start();
+    await p.until('both requests', () => submits(`forever ${run}`).length === 2);
+    await http('DELETE', `/projects/${p.id}/runs`);
+    check('cancel: a run with models closes', (await p.finished(runId!)) === 'canceled');
+    const ids = submits(`forever ${run}`).map((e) => e.id);
+    await p.until('both cancellations', () => ids.every((id) => events.some((e) => e.event === 'cancel' && e.id === id)));
+    check('cancel: the providers are told to stop', true);
+  } finally {
+    await Promise.all(Object.values(accounts).map((id) => http('DELETE', `/keystore/${id}`, undefined, 204)));
+  }
+}
+
 async function gateway(p: Project, picture: File) {
   const ps = await Bun.$`docker compose ps --format json`.quiet().text();
   const open = ps.trim().split('\n').flatMap((line) => {
@@ -549,6 +674,9 @@ const system = await http<SystemDTO>('GET', '/system');
 check('system: several workers listen to one queue', system.workers >= 2, system);
 
 const pitch = 200 + Math.random() * 100;
+// Before the scenarios: with a stand-in in place, every key is checked by it.
+const mock = await startMock();
+if (!mock) console.log('  skip models: the stack is not started with PROVIDERS_URL=http://api:18090');
 const [clip, silent, tone, picture] = await Promise.all([
   fixture('clip.mp4', `-f lavfi -i "testsrc2=s=640x360:r=30:d=4,${mark}" -f lavfi -i sine=${pitch}:d=4 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest`),
   fixture('silent.mkv', `-f lavfi -i "color=0x00B140:s=480x480:r=25:d=3,drawbox=x=100:y=100:w=200:h=200:color=red:t=fill,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`),
@@ -574,7 +702,9 @@ await Promise.all([
   scenario('gateway', (p) => gateway(p, picture!)),
   scenario('keystore', () => keystore()),
   scenario('proxy', () => proxies()),
+  ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!))] : []),
 ]);
+await mock?.stop();
 
 console.log(`\n${failures === 0 ? 'All checks passed' : `${failures} checks FAILED`} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 process.exit(failures === 0 ? 0 : 1);

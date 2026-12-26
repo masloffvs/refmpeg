@@ -16,7 +16,14 @@ export type Menu =
   | { type: 'node'; at: XYPosition; nodeId: string }
   | { type: 'edge'; at: XYPosition; edgeId: string };
 
+/** The catalogue of models is open; the chosen one goes to `position`, linked to `end`. */
+export interface Picker {
+  position: XYPosition;
+  end: LooseEnd | null;
+}
+
 interface UiState {
+  picker: Picker | null;
   panel: Panel | null;
   menu: Menu | null;
   snack: Snack | null;
@@ -25,6 +32,7 @@ interface UiState {
 }
 
 export const useUi = create<UiState>(() => ({
+  picker: null,
   panel: null,
   menu: null,
   snack: null,
@@ -35,6 +43,8 @@ export const useUi = create<UiState>(() => ({
 export const togglePanel = (panel: Panel) =>
   useUi.setState((state) => ({ panel: state.panel === panel ? null : panel }));
 export const openMenu = (menu: Menu) => useUi.setState({ menu });
+export const openPicker = (picker: Picker) => useUi.setState({ picker });
+export const closePicker = () => useUi.setState({ picker: null });
 export const closeMenu = () => useUi.setState({ menu: null });
 
 let snackId = 0;

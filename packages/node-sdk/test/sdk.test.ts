@@ -185,7 +185,9 @@ describe('ffmpeg builder', () => {
         ffprobe: async () => ({}) as never,
         tempFile: (ext) => `/out${ext}`,
         writeText: async () => '',
-        reportProgress: () => {},
+        callModel: async () => null,
+      download: async () => '',
+      reportProgress: () => {},
       },
     });
     return calls[0]!;

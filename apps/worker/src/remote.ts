@@ -1,0 +1,188 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { KeyError, NoKeyError, redis, reopenKey, withKey, type Fetch, type JobRow } from '@remppeg/infra';
+import {
+  NodeError, type MediaFile, type MediaInfo, type MediaKind, type ModelCall, type ProcessingContext,
+} from '@remppeg/node-sdk';
+import { MIME } from './artifacts.ts';
+import { probe } from './ffmpeg-runner.ts';
+import { fal, inlineImages, ModelError, replicate, runGemini, type Access, type QueuedProvider } from './providers.ts';
+
+/** A request the provider has accepted. Kept in Redis, so that a retry does not pay for it again. */
+interface Ticket {
+  id: string;
+  keyId: string;
+  jobId: string;
+}
+
+const REMEMBER = 24 * 3600;
+/** Longer than any model runs. */
+const PATIENCE = 2 * 3600_000;
+/** A provider may be unreachable for a while without the paid request being lost. */
+const OUTAGE = 5 * 60_000;
+/** A key over its rate limit is worth waiting for; one without money is not. */
+const RATE_LIMIT_WAIT = 2 * 60_000;
+
+const isFile = (value: unknown): value is MediaFile =>
+  typeof value === 'object' && value !== null && 'path' in value && 'hash' in value && 'info' in value;
+
+/** Replaces every `MediaFile` inside a request body. */
+async function replaceFiles(value: unknown, replace: (file: MediaFile) => Promise<unknown>): Promise<any> {
+  if (isFile(value)) return replace(value);
+  if (Array.isArray(value)) return Promise.all(value.map((item) => replaceFiles(item, replace)));
+  if (typeof value !== 'object' || value === null) return value;
+  const entries = Object.entries(value).map(async ([key, inner]) => [key, await replaceFiles(inner, replace)]);
+  return Object.fromEntries(await Promise.all(entries));
+}
+
+/** What the file really is, whatever the schema promised. */
+export function kindsOf(info: MediaInfo): MediaKind[] {
+  if (!info.hasVideo) return info.hasAudio ? ['audio'] : [];
+  if (/_pipe|image2/.test(info.format)) return ['image'];
+  if (info.format === 'gif') return ['video', 'image'];
+  return info.hasAudio ? ['video', 'audio'] : ['video'];
+}
+const KIND_NAME: Record<MediaKind, string> = { video: 'видео', audio: 'звук', image: 'картинку' };
+
+const EXTENSION = Object.fromEntries(Object.entries(MIME).map(([extension, type]) => [type, extension]));
+const extensionOf = (type: string, url: string) =>
+  EXTENSION[type.split(';')[0]!.trim().replace('audio/x-wav', 'audio/wav').replace('audio/mp3', 'audio/mpeg')] ??
+  /\.[a-z0-9]{2,5}$/i.exec(url.startsWith('data:') ? '' : (URL.parse(url)?.pathname ?? ''))?.[0].toLowerCase() ??
+  '.bin';
+
+interface Options {
+  job: Pick<JobRow, 'id' | 'force'>;
+  inputHash: string;
+  signal: AbortSignal;
+  tempFile(extension: string): string;
+  report(percent: number): void;
+}
+
+export interface RemoteCalls extends Pick<ProcessingContext, 'callModel' | 'download'> {
+  /** The result is stored: the next run of the same node is a new request. */
+  forget(): Promise<unknown>;
+}
+
+export function remoteCalls({ job, inputHash, signal, tempFile, report }: Options): RemoteCalls {
+  // By hash, not by job: a run that failed after the payment is finished by the next one.
+  const memory = `remppeg:request:${inputHash}`;
+  let fetchFile: Fetch | null = null;
+
+  /** Waits out a rate limit instead of failing a batch because of it. */
+  async function patiently<T>(accountId: string, call: (access: Access & { keyId: string }) => Promise<T>): Promise<T> {
+    const deadline = Date.now() + 5 * RATE_LIMIT_WAIT;
+    for (;;) {
+      try {
+        return await withKey(accountId, call);
+      } catch (error) {
+        const wait = error instanceof NoKeyError && error.retryAt ? error.retryAt.getTime() - Date.now() : Infinity;
+        if (wait > RATE_LIMIT_WAIT || Date.now() > deadline) throw error;
+        await sleep(Math.max(500, wait + Math.random() * 1000), undefined, { signal });
+      }
+    }
+  }
+
+  async function submit(provider: QueuedProvider, call: ModelCall): Promise<Ticket> {
+    return patiently(call.accountId, async (access) => {
+      const input = await replaceFiles(call.input, (file) => provider.upload(file, access));
+      signal.throwIfAborted();
+      const ticket = { id: await provider.submit(call, input, access), keyId: access.keyId, jobId: job.id };
+      await redis.set(memory, JSON.stringify(ticket), 'EX', REMEMBER);
+      return ticket;
+    });
+  }
+
+  async function follow(provider: QueuedProvider, call: ModelCall, ticket: Ticket, access: Access): Promise<unknown> {
+    const started = Date.now();
+    let reached = started;
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        const progress = await provider.poll(call, ticket.id, access);
+        if (progress.state === 'done') return progress.output;
+        reached = Date.now();
+        // The last few percent are the download.
+        if (progress.percent !== null) report(progress.percent * 0.95);
+      } catch (error) {
+        if (error instanceof ModelError) {
+          await redis.del(memory);
+          throw error;
+        }
+        // Everything else is about the connection or the key; the request itself goes on.
+        if (Date.now() - reached > OUTAGE) throw error;
+      }
+      if (Date.now() - started > PATIENCE) throw new NodeError(`${provider.label} не закончил за два часа`);
+      const age = Date.now() - started;
+      await sleep(age < 10_000 ? 1000 : age < 60_000 ? 2000 : 5000, undefined, { signal });
+    }
+  }
+
+  async function recall(): Promise<Ticket | null> {
+    const saved = await redis.get(memory);
+    const ticket = saved ? (JSON.parse(saved) as Ticket) : null;
+    // "Render again" wants a new result, unless it is this very job coming back after a crash.
+    return ticket && job.force && ticket.jobId !== job.id ? null : ticket;
+  }
+
+  return {
+    async callModel(call) {
+      if (call.provider === 'gemini') {
+        // There is no ticket to come back with, only the knowledge that this job has already asked.
+        if ((await recall())?.jobId === job.id) {
+          throw new NodeError('Сбой после отправки запроса в Gemini. Он мог быть оплачен, поэтому сам не повторяю: запустите ещё раз');
+        }
+        return patiently(call.accountId, async (access) => {
+          fetchFile = access.fetch;
+          const input = await inlineImages(call.input);
+          signal.throwIfAborted();
+          await redis.set(memory, JSON.stringify({ id: '', keyId: access.keyId, jobId: job.id } satisfies Ticket), 'EX', REMEMBER);
+          try {
+            return await runGemini(call, input, access);
+          } catch (error) {
+            // A key that was turned down has not paid for anything.
+            if (error instanceof KeyError) await redis.del(memory);
+            throw error;
+          }
+        });
+      }
+      const provider = call.provider === 'fal' ? fal : replicate;
+      const ticket = (await recall()) ?? (await submit(provider, call));
+      const access = await reopenKey(ticket.keyId).catch(async (error) => {
+        // The key is deleted, so the result is out of reach: the next run has to ask anew.
+        if (error instanceof NodeError) await redis.del(memory);
+        throw error;
+      });
+      fetchFile = access.fetch;
+      try {
+        return await follow(provider, call, ticket, access);
+      } catch (error) {
+        if (signal.aborted) {
+          await redis.del(memory);
+          await provider.cancel(call, ticket.id, access).catch(() => {});
+        }
+        throw error;
+      }
+    },
+
+    async download(url, kind) {
+      const inline = url.startsWith('data:');
+      if (!inline && !url.startsWith('https://')) throw new NodeError(`Модель вернула не ссылку на файл: ${url.slice(0, 200)}`);
+      const response = await (inline ? fetch(url) : fetchFile!(url, { signal }));
+      if (!response.ok) throw new Error(`Файл модели не скачался: ${response.status}`);
+      const path = tempFile(extensionOf(response.headers.get('content-type') ?? '', url));
+      await Bun.write(path, response);
+
+      // A result that cannot be used is paid for all the same, so the message keeps the way to it.
+      const where = inline ? '' : `\n${url}`;
+      const info = await probe(path, { signal, untrusted: true }).catch((error) => {
+        if (signal.aborted) throw error;
+        throw new NodeError(`Модель вернула файл, который не похож на ${KIND_NAME[kind]}${where}`);
+      });
+      const kinds = kindsOf(info);
+      if (kinds.includes(kind)) return path;
+      const actual = kinds[0] ? KIND_NAME[kinds[0]] : 'пустой файл';
+      throw new NodeError(`Модель вернула ${actual}, а не ${KIND_NAME[kind]}${where}`);
+    },
+
+    forget: () => redis.del(memory),
+  };
+}

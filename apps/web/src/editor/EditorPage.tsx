@@ -4,13 +4,14 @@ import { useEffect, useRef, useState } from 'react';
 import { navigate } from '../lib/router.ts';
 import { addNode, duplicateNodes, redo, undo, useEditor } from '../store/editor.ts';
 import { openSession, run, uploadToCanvas } from '../store/session.ts';
-import { openMenu, togglePanel, useUi, type Panel } from '../store/ui.ts';
+import { openMenu, openPicker, togglePanel, useUi, type Panel } from '../store/ui.ts';
 import { Button, cx, EmptyState, Icon, IconButton } from '../ui/controls.tsx';
 import { Canvas } from './Canvas.tsx';
 import { HistoryPanel } from './HistoryPanel.tsx';
 import { Inspector } from './Inspector.tsx';
 import { MediaPanel } from './MediaPanel.tsx';
 import { Menus } from './Menus.tsx';
+import { ModelPicker } from './ModelPicker.tsx';
 import { NodeCatalog } from './NodeCatalog.tsx';
 import { TopBar } from './TopBar.tsx';
 
@@ -60,6 +61,7 @@ export function EditorPage({ projectId }: { projectId: string }) {
         <Inspector projectName={project.name} />
         <Welcome />
         <Menus />
+        <ModelPicker />
       </main>
     </ReactFlowProvider>
   );
@@ -110,6 +112,7 @@ const PANELS: { id: Panel; icon: string; label: string }[] = [
 function SidePanel({ projectId }: { projectId: string }) {
   const panel = useUi((state) => state.panel);
   const flow = useReactFlow();
+  const middle = () => flow.screenToFlowPosition({ x: innerWidth / 2 - 140, y: innerHeight / 2 - 120 });
   return (
     <div className="pointer-events-none absolute top-20 bottom-44 left-4 z-10 flex items-start gap-2 [&>*]:pointer-events-auto">
       <nav aria-label="Панели" className="flex flex-col gap-1 rounded-3xl bg-surface-container-low px-1 py-2">
@@ -145,9 +148,8 @@ function SidePanel({ projectId }: { projectId: string }) {
           {panel === 'nodes' && (
             <NodeCatalog
               draggable
-              onPick={(type) =>
-                addNode(type, flow.screenToFlowPosition({ x: innerWidth / 2 - 140, y: innerHeight / 2 - 120 }))
-              }
+              onPick={(type) => addNode(type, middle())}
+              onBrowse={() => openPicker({ position: middle(), end: null })}
             />
           )}
           {panel === 'media' && <MediaPanel />}

@@ -1,6 +1,7 @@
 import type { MediaKind, ParamDef } from '@remppeg/node-sdk';
 import { useId, useRef, useState, type CSSProperties } from 'react';
 import { formatNumber, formatTimecode, parseTimecode } from '../lib/format.ts';
+import { navigate } from '../lib/router.ts';
 import { useEditor } from '../store/editor.ts';
 import { upload } from '../store/session.ts';
 import { cx, Icon, Switch } from '../ui/controls.tsx';
@@ -111,13 +112,14 @@ function Control({ id, param, value, invalid, onChange }: {
         <span className="flex items-center gap-2">
           <DraftInput<number>
             id={id}
-            value={Number(value)}
+            value={value === null ? null : Number(value)}
             invalid={invalid}
             format={formatNumber}
             parse={(text) => {
               const parsed = Number(text.replace(',', '.'));
               return text.trim() === '' || Number.isNaN(parsed) ? null : parsed;
             }}
+            {...(control.nullable ? { onClear: () => onChange(null) } : {})}
             step={control.step}
             onChange={onChange}
             className="w-24"
@@ -227,25 +229,31 @@ function Control({ id, param, value, invalid, onChange }: {
       );
     case 'asset':
       return <AssetSelect id={id} accept={control.accept} value={value as string | null} onChange={onChange} />;
+    case 'account':
+      return <AccountSelect id={id} provider={control.provider} value={value as string | null} onChange={onChange} />;
   }
 }
 
 /** Keeps half-typed text local and commits it once it parses. */
-function DraftInput<T extends number | string>({ id, value, invalid, format, parse, step, onChange, className }: {
+function DraftInput<T extends number | string>({ id, value, invalid, format, parse, step, onChange, onClear, className }: {
   id: string;
-  value: T;
+  /** Null: left to somebody else, see `onClear`. */
+  value: T | null;
   invalid: boolean;
   format(value: T): string;
   parse(text: string): T | null;
   /** Enables the arrow keys; Shift multiplies by ten. */
   step?: number;
   onChange(value: T): void;
+  /** Makes an empty field a value of its own. */
+  onClear?: () => void;
   className?: string;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const commit = () => {
     if (draft === null) return;
     const parsed = parse(draft);
+    if (onClear && draft.trim() === '' && value !== null) onClear();
     if (parsed !== null && parsed !== value) onChange(parsed);
     setDraft(null);
   };
@@ -256,8 +264,9 @@ function DraftInput<T extends number | string>({ id, value, invalid, format, par
       inputMode={step === undefined ? 'text' : 'decimal'}
       spellCheck={false}
       autoComplete="off"
-      value={draft ?? format(value)}
-      aria-invalid={invalid || (draft !== null && parse(draft) === null)}
+      value={draft ?? (value === null ? '' : format(value))}
+      placeholder={onClear ? 'Авто' : undefined}
+      aria-invalid={invalid || (draft !== null && parse(draft) === null && !(onClear && draft.trim() === ''))}
       onFocus={(event) => event.target.select()}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={commit}
@@ -266,7 +275,7 @@ function DraftInput<T extends number | string>({ id, value, invalid, format, par
         if (event.key === 'Escape') setDraft(null);
         if (step === undefined || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
         event.preventDefault();
-        const base = Number((draft === null ? null : parse(draft)) ?? value);
+        const base = Number((draft === null ? null : parse(draft)) ?? value ?? 0);
         const delta = step * (event.shiftKey ? 10 : 1) * (event.key === 'ArrowUp' ? 1 : -1);
         setDraft(null);
         onChange(Number((base + delta).toFixed(6)) as T);
@@ -281,6 +290,50 @@ const ACCEPT: Record<MediaKind, string> = {
   audio: 'audio/*',
   image: 'image/*',
 };
+
+/** Whose budget pays. Accounts live on the page with the keys. */
+function AccountSelect({ id, provider, value, onChange }: {
+  id: string;
+  provider: string;
+  value: string | null;
+  onChange(value: string | null): void;
+}) {
+  const accounts = useEditor((state) => state.accounts).filter((account) => account.provider === provider);
+  const missing = value !== null && !accounts.some((account) => account.id === value);
+  return (
+    <div className="nodrag flex items-center gap-2">
+      <span className="relative min-w-0 grow">
+        <select
+          id={id}
+          value={value ?? ''}
+          onChange={(event) => onChange(event.target.value || null)}
+          className={cx(FIELD, 'h-10 w-full appearance-none truncate pr-9')}
+        >
+          <option value="">{accounts.length > 0 ? 'Не выбран' : 'Сначала добавьте ключ'}</option>
+          {missing && <option value={value}>Удалённый аккаунт</option>}
+          {accounts.map((account) => (
+            <option key={account.id} value={account.id}>
+              {account.name}{account.keys.length === 0 ? ' (нет ключей)' : ''}
+            </option>
+          ))}
+        </select>
+        <Icon
+          name="material-symbols:keyboard-arrow-down-rounded"
+          className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-on-surface-variant"
+        />
+      </span>
+      <button
+        type="button"
+        title="Ключи и аккаунты"
+        aria-label="Ключи и аккаунты"
+        onClick={() => navigate('/keys')}
+        className="state-layer flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary-container text-on-secondary-container"
+      >
+        <Icon name="material-symbols:key-outline-rounded" />
+      </button>
+    </div>
+  );
+}
 
 function AssetSelect({ id, accept, value, onChange }: {
   id: string;

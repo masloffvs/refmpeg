@@ -1,10 +1,9 @@
-import { registry } from '@remppeg/nodes';
 import { useReactFlow } from '@xyflow/react';
 import {
-  addConnectedNode, addNode, duplicateNodes, removeEdge, removeNodes, setParam, useEditor,
+  addConnectedNode, addNode, duplicateNodes, removeEdge, removeNodes, setParam, useDefinition, useEditor,
 } from '../store/editor.ts';
 import { run } from '../store/session.ts';
-import { closeMenu, useUi } from '../store/ui.ts';
+import { closeMenu, openPicker, useUi } from '../store/ui.ts';
 import { MenuItem, Popup } from '../ui/overlays.tsx';
 import { NodeCatalog } from './NodeCatalog.tsx';
 
@@ -19,6 +18,10 @@ export function Menus() {
         <NodeCatalog
           autoFocus
           end={menu.end}
+          onBrowse={() => {
+            openPicker({ position: flow.screenToFlowPosition(menu.at), end: menu.end });
+            closeMenu();
+          }}
           onPick={(type) => {
             const position = flow.screenToFlowPosition(menu.at);
             if (menu.end) addConnectedNode(type, position, menu.end);
@@ -46,9 +49,9 @@ export function Menus() {
 
 function NodeItems({ nodeId, act }: { nodeId: string; act(action: () => void): () => void }) {
   const node = useEditor((state) => state.nodes.find((candidate) => candidate.id === nodeId));
-  const definition = registry.get(node?.data.type ?? '');
+  const definition = useDefinition(node?.data.type);
   if (!node || !definition) return null;
-  const worker = definition.runtime === 'worker';
+  const worker = definition.runtime !== 'inline';
   return (
     <>
       {worker && (
@@ -62,7 +65,11 @@ function NodeItems({ nodeId, act }: { nodeId: string; act(action: () => void): (
         <MenuItem
           icon="material-symbols:settings-backup-restore-rounded"
           label="Сбросить параметры"
-          onClick={act(() => Object.entries(definition.defaults).forEach(([name, value]) => setParam(nodeId, name, value)))}
+          onClick={act(() =>
+            Object.entries(definition.defaults)
+              .filter(([name]) => definition.params[name]?.control.type !== 'account')
+              .forEach(([name, value]) => setParam(nodeId, name, value)),
+          )}
         />
       )}
       <MenuItem icon="material-symbols:delete-outline-rounded" label="Удалить" hint="Del" danger onClick={act(() => removeNodes([nodeId]))} />

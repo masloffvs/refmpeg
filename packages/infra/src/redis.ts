@@ -9,12 +9,13 @@ export const createRedis = () => new Redis(env.REDIS_URL, { maxRetriesPerRequest
 export const redis = createRedis();
 
 export const QUEUE = 'remppeg';
+export const REMOTE_QUEUE = 'remppeg-remote';
 /** Name of the workers that encode on a video card. */
 export const GPU_WORKER = 'gpu';
 export type QueuePayload = { jobId: string } | { assetId: string };
 export type QueueJobName = 'node.run' | 'asset.ingest';
 
-export const queue = new Queue<QueuePayload, void, QueueJobName>(QUEUE, {
+const options = {
   connection: redis,
   defaultJobOptions: {
     // ffmpeg failures are marked unrecoverable; retries are for S3/Postgres hiccups.
@@ -23,7 +24,10 @@ export const queue = new Queue<QueuePayload, void, QueueJobName>(QUEUE, {
     removeOnComplete: true,
     removeOnFail: true,
   },
-});
+};
+export const queue = new Queue<QueuePayload, void, QueueJobName>(QUEUE, options);
+/** Requests to neural networks: they take minutes, but no processor time. */
+export const remoteQueue = new Queue<QueuePayload, void, QueueJobName>(REMOTE_QUEUE, options);
 
 const EVENTS = 'remppeg:events:';
 export const EVENTS_PATTERN = `${EVENTS}*`;

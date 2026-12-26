@@ -44,6 +44,11 @@ export function createInvocation(
   const assets: Record<string, MediaArtifact> = {};
   const hashedParams = { ...params };
   for (const [name, param] of Object.entries(definition.params)) {
+    if (param.control.type === 'account') {
+      if (!params[name]) throw new NodeError('Выберите аккаунт, который платит за запрос');
+      // Paying from another budget must not buy the same result twice.
+      delete hashedParams[name];
+    }
     if (param.control.type !== 'asset') continue;
     const asset = findAsset(String(params[name]));
     if (!asset) throw new NodeError(`Файл «${param.label}» ещё не готов или удалён`);
@@ -98,11 +103,12 @@ export async function execute(invocation: Invocation, host: ExecutionHost): Prom
 
   const produced = definition.outputsSchema.parse(
     await definition.processing({ inputs, params, ctx: host.ctx }),
-  ) as Record<string, string | number>;
+  ) as Record<string, string | number | undefined>;
 
   const outputs: Outputs = {};
   for (const [name, port] of Object.entries(definition.outputs)) {
-    const value = produced[name]!;
+    const value = produced[name];
+    if (value === undefined) continue;
     if (port.kind === 'number') {
       outputs[name] = { kind: 'number', hash: scalarHash(value), value: value as number };
     } else if (port.kind === 'string') {
@@ -127,6 +133,8 @@ const inlineHost: ExecutionHost = {
     ffprobe: forbidden('ffprobe'),
     tempFile: forbidden('tempFile'),
     writeText: forbidden('writeText'),
+    callModel: forbidden('callModel'),
+    download: forbidden('download'),
     reportProgress: () => {},
   },
 };

@@ -5,13 +5,14 @@ import { isMediaArtifact, NodeError, type Artifact, type MediaArtifact } from '@
 import { FFmpegCommand } from '@remppeg/node-sdk/ffmpeg';
 import { registry } from '@remppeg/nodes';
 import {
-  advanceRun, createInvocation, db, execute, executeInline, findCached, jobs, mediaAssets,
+  advanceRun, createInvocation, db, execute, executeInline, findCached, jobs, loadModels, mediaAssets,
   publishJob, saveCached, settleJob, storage, type JobRow,
 } from '@remppeg/infra';
 import { and, eq, inArray } from 'drizzle-orm';
 import { describeFile } from './artifacts.ts';
 import { probe, runFFmpeg } from './ffmpeg-runner.ts';
 import { acquireLock } from './lock.ts';
+import { remoteCalls } from './remote.ts';
 
 export const WORKER_NAME = hostname();
 const PUBLISH_EVERY = 150;
@@ -21,6 +22,7 @@ const PERSIST_EVERY = 2_000;
 export class BusyError extends Error {}
 
 async function loadInvocation(job: JobRow) {
+  await loadModels([job.nodeType]);
   const definition = registry.get(job.nodeType);
   if (!definition) throw new NodeError(`Неизвестный тип ноды «${job.nodeType}»`);
 
@@ -95,6 +97,7 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
     const durations = new Map(media.map((a) => [paths.get(a.s3Key)!, a.info.duration]));
     let files = 0;
     const tempFile = (extension: string) => join(dir, `temp-${files++}${extension}`);
+    const remote = remoteCalls({ job, inputHash, signal, tempFile, report });
     const outputs = await execute(invocation, {
       pathOf: (artifact) => paths.get(artifact.s3Key)!,
       store: (path, kind) => describeFile({ path, kind, dir, signal }),
@@ -102,6 +105,8 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
         signal,
         tempFile,
         reportProgress: report,
+        callModel: remote.callModel,
+        download: remote.download,
         ffprobe: (path) => probe(path, { signal }),
         writeText: async (extension, content) => {
           const path = tempFile(extension);
@@ -120,6 +125,7 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
     });
     signal.throwIfAborted();
     await saveCached(inputHash, definition.id, outputs);
+    if (definition.runtime === 'remote') await remote.forget();
     await finish('completed', outputs);
   } catch (error) {
     if (signal.aborted) return;

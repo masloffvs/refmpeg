@@ -1,5 +1,7 @@
 import { createRegistry } from '@remppeg/node-sdk';
 import * as adapter from './adapter/index.ts';
+export * from './ai/index.ts';
+import { NanoBananaNode } from './ai/nano-banana.ts';
 import * as audio from './audio/index.ts';
 import * as color from './color/index.ts';
 import * as composite from './composite/index.ts';
@@ -35,6 +37,7 @@ export const registry = createRegistry([
   keying.ChromaMatteNode,
   keying.LumaMatteNode,
   keying.MaskCompositeNode,
+  NanoBananaNode,
   audio.AttachAudioNode,
   audio.AudioSequenceNode,
   audio.MixNode,

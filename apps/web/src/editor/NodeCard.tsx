@@ -1,20 +1,20 @@
-import { isMediaKind, sourcePorts, targetPorts, visiblePorts, type PortKind } from '@remppeg/node-sdk';
+import { isMediaKind, sourcePorts, targetPorts, visibleOutputs, visiblePorts, type PortKind } from '@remppeg/node-sdk';
 import { registry } from '@remppeg/nodes';
 import type { NodeStateDTO, OutputsDTO } from '@remppeg/protocol';
 import { Handle, Position, useConnection, type NodeProps } from '@xyflow/react';
 import type { CSSProperties } from 'react';
 import { formatNumber } from '../lib/format.ts';
-import { setParam, useEditor, type FlowNode } from '../store/editor.ts';
+import { setParam, useDefinition, useEditor, type FlowNode } from '../store/editor.ts';
 import { cx, Icon, LinearProgress } from '../ui/controls.tsx';
 import { KIND } from './kinds.ts';
 import { ParamControl } from './ParamControl.tsx';
 import { ScrubPreview, type MediaDTO } from './Preview.tsx';
 
-export const firstMedia = (outputs: OutputsDTO | null | undefined): MediaDTO | null =>
-  (Object.values(outputs ?? {}).find((artifact) => isMediaKind(artifact.kind)) as MediaDTO | undefined) ?? null;
+const mediaOf = (outputs: OutputsDTO | null | undefined): MediaDTO[] =>
+  Object.values(outputs ?? {}).filter((artifact): artifact is MediaDTO => isMediaKind(artifact.kind));
 
 export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
-  const definition = registry.get(data.type)!;
+  const definition = useDefinition(data.type)!;
   const state = useEditor((s) => s.states[id]);
   const issues = useEditor((s) => s.issues[id]);
   const remembered = useEditor((s) => s.previews[id]);
@@ -28,12 +28,19 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
   const asset = useEditor((s) => s.assets[assetId]);
   const upload = useEditor((s) => s.uploads[assetId]);
 
-  const outputs = sourcePorts(definition);
+  const known = state?.outputs ?? remembered;
+  const outputs = visibleOutputs(sourcePorts(definition), links, Object.keys(known ?? {}));
   const inputs = visiblePorts(targetPorts(definition), links);
   const main = outputs[0]?.kind ?? 'video';
   const isValue = definition.meta.category === 'value' || !isMediaKind(main);
   const isSource = definition.meta.category === 'source';
-  const media = firstMedia(state?.outputs) ?? firstMedia(remembered);
+  const files = mediaOf(known);
+  const media = files[0];
+  // The one param of a neural network that is edited all the time.
+  const prompt =
+    definition.meta.category === 'ai'
+      ? Object.entries(definition.params).find(([, { control }]) => control.type === 'text' && control.multiline)
+      : undefined;
   const busy = state?.status === 'processing';
   const pending = asset?.status === 'uploading' || asset?.status === 'processing';
   const failure = !pending && state?.status === 'error' ? state.error : null;
@@ -56,12 +63,18 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
           <Icon name={definition.meta.icon} />
         </span>
         <h3 className="min-w-0 grow truncate text-title">{definition.meta.title}</h3>
-        {definition.runtime === 'worker' && <StatusChip state={state} issue={issues?.[0]} />}
+        {definition.runtime !== 'inline' && <StatusChip state={state} issue={issues?.[0]} />}
       </header>
 
       {isMediaKind(main) && (
         <div className="node-drag px-2">
-          {media ? (
+          {files.length > 1 && files.every((file) => file.kind === 'image') ? (
+            <div className={cx('grid grid-cols-2 gap-1 overflow-hidden rounded-2xl', !state?.outputs && 'opacity-40')}>
+              {files.map((file) => (
+                <img key={file.hash} src={file.thumbUrl} alt="" draggable={false} className="aspect-square size-full object-cover" />
+              ))}
+            </div>
+          ) : media ? (
             <ScrubPreview artifact={media} dimmed={!state?.outputs} />
           ) : (
             <Placeholder icon={definition.meta.icon} text={asset ? asset.name : (issues?.[0] ?? 'Ещё не рендерилось')} />
@@ -70,7 +83,10 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
       )}
       {(busy || pending) && (
         <div className="px-3 pt-2">
-          <LinearProgress value={busy ? state.job!.progress : (upload ?? null)} />
+          {/* Most models do not say how far they are. */}
+          <LinearProgress
+            value={busy ? (definition.runtime === 'remote' && !state.job?.progress ? null : (state.job?.progress ?? 0)) : (upload ?? null)}
+          />
           {pending && (
             <p className="pt-1 text-small text-on-surface-variant">
               {asset.status === 'uploading' ? `Загрузка ${Math.round(upload ?? 0)}%` : 'Анализ файла…'}
@@ -84,7 +100,18 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
         </p>
       )}
 
-      {(isValue || isSource) && Object.keys(definition.params).length > 0 && (
+      {prompt && !links.includes(`param:${prompt[0]}`) && (
+        <div className="px-3 pt-2">
+          <ParamControl
+            param={{ ...prompt[1], description: undefined }}
+            value={data.params[prompt[0]] ?? prompt[1].default}
+            linked={false}
+            onChange={(value) => setParam(id, prompt[0], value)}
+          />
+        </div>
+      )}
+
+      {!prompt && (isValue || isSource) && Object.keys(definition.params).length > 0 && (
         <div className="flex flex-col gap-2 px-3 pt-2">
           {Object.entries(definition.params).map(([name, param]) => (
             <ParamControl
@@ -102,7 +129,7 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
         <ul className="min-w-0">
           {inputs.map((port) => {
             const linked = links.includes(port.handle);
-            const value = port.source === 'param' && !linked ? data.params[port.name] : undefined;
+            const value = port.source === 'param' && !linked && port.name !== prompt?.[0] ? (data.params[port.name] ?? undefined) : undefined;
             return (
               <PortRow
                 key={port.handle}
@@ -211,7 +238,7 @@ export function StatusChip({ state, issue }: { state: NodeStateDTO | undefined; 
     return (
       <span className="font-mono text-small text-primary" title={state?.job?.worker ? `Воркер ${state.job.worker}` : undefined}>
         {/* ffmpeg is done, but the thumbnail and the upload are not. */}
-        {progress === 100 ? 'Сохраняю' : `${progress}%`}
+        {progress === 100 ? 'Сохраняю' : progress === 0 ? 'В работе' : `${progress}%`}
       </span>
     );
   }
