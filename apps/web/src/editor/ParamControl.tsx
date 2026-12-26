@@ -2,7 +2,7 @@ import type { MediaKind, ParamDef, SelectOption } from '@remppeg/node-sdk';
 import { useId, useRef, useState, type CSSProperties } from 'react';
 import { formatNumber, formatTimecode, parseTimecode } from '../lib/format.ts';
 import { navigate } from '../lib/router.ts';
-import { useEditor } from '../store/editor.ts';
+import { providerOf, useEditor } from '../store/editor.ts';
 import { upload } from '../store/session.ts';
 import { cx, Icon, Switch } from '../ui/controls.tsx';
 import { FrameSampler } from './Preview.tsx';
@@ -39,7 +39,7 @@ export function ParamControl({ nodeId, param, value, linked, onChange }: Control
             Управляется связью
           </span>
         ) : (
-          <Control id={id} param={param} value={value} invalid={!!error} onChange={onChange} />
+          <Control id={id} nodeId={nodeId ?? null} param={param} value={value} invalid={!!error} onChange={onChange} />
         )}
       </div>
       {nodeId && !linked && control.type === 'color' && control.sampleFrom && (
@@ -98,8 +98,9 @@ function InputSampler({ nodeId, input, onPick }: {
   );
 }
 
-function Control({ id, param, value, invalid, onChange }: {
+function Control({ id, nodeId, param, value, invalid, onChange }: {
   id: string;
+  nodeId: string | null;
   param: ParamDef;
   value: unknown;
   invalid: boolean;
@@ -234,7 +235,7 @@ function Control({ id, param, value, invalid, onChange }: {
     case 'asset':
       return <AssetSelect id={id} accept={control.accept} value={value as string | null} onChange={onChange} />;
     case 'account':
-      return <AccountSelect id={id} provider={control.provider} value={value as string | null} onChange={onChange} />;
+      return <AccountSelect id={id} nodeId={nodeId} provider={control.provider} value={value as string | null} onChange={onChange} />;
   }
 }
 
@@ -393,12 +394,15 @@ const ACCEPT: Record<MediaKind, string> = {
 };
 
 /** Whose budget pays. Accounts live on the page with the keys. */
-function AccountSelect({ id, provider, value, onChange }: {
+function AccountSelect({ id, nodeId, provider: source, value, onChange }: {
   id: string;
-  provider: string;
+  nodeId: string | null;
+  provider: string | { from: string };
   value: string | null;
   onChange(value: string | null): void;
 }) {
+  // A node that can ask several services names the one in use in another of its parameters.
+  const provider = useEditor((state) => providerOf(state, nodeId, source));
   const accounts = useEditor((state) => state.accounts).filter((account) => account.provider === provider);
   const missing = value !== null && !accounts.some((account) => account.id === value);
   return (

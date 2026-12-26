@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fetchOfAccount, KeyError, NoKeyError, redis, reopenKey, withKey, type Fetch, type JobRow } from '@remppeg/infra';
+import { fetchOfAccount, KeyError, NoKeyError, redis, reopenKey, requireProvider, withKey, type Fetch, type JobRow } from '@remppeg/infra';
 import {
   NodeError, type MediaFile, type MediaInfo, type MediaKind, type ModelCall, type ProcessingContext,
 } from '@remppeg/node-sdk';
@@ -206,6 +206,7 @@ export function remoteCalls({ job, inputHash, signal, tempFile, report }: Option
   return {
     async callModel(call) {
       const service = SERVICES[call.provider];
+      await requireProvider(call.accountId, call.provider);
       let ticket = await recall();
       if (ticket && !ticket.id) {
         if (ticket.jobId === job.id) {

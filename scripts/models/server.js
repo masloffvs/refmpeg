@@ -34,6 +34,18 @@ function accept(provider, model, input, key) {
   return id;
 }
 
+/** Topics are dealt out to the lines in turn, so that each one has to be gathered from several places. */
+function sorted(instructions, text) {
+  const asked = /exactly (\d+) topics/.exec(instructions ?? '');
+  if (!asked) return null;
+  const count = Number(asked[1]);
+  const lines = String(text).split('\n');
+  return JSON.stringify({
+    titles: Array.from({ length: count }, (_, i) => `found ${i + 1}`),
+    ranges: lines.map((_, i) => [i + 1, i + 1, (i % count) + 1]),
+  });
+}
+
 Bun.serve({
   port: 18090,
   hostname: '0.0.0.0',
@@ -113,7 +125,8 @@ Bun.serve({
         }
         const { model, ...body } = await request.json();
         say({ event: 'submit', provider: 'apipass', model, input: body, key: key.slice(0, 8) });
-        return json({ choices: [{ message: { role: 'assistant', content: 'ApiPass says hello' } }] });
+        const topics = sorted(body.messages[0].content, body.messages.at(-1).content);
+        return json({ choices: [{ message: { role: 'assistant', content: topics ?? 'ApiPass says hello' } }] });
       }
     }
 
@@ -162,6 +175,7 @@ Bun.serve({
       if (entry.prompt.includes('forbidden')) {
         return json({ detail: [{ loc: ['body', 'prompt'], msg: 'The prompt was flagged by the content checker', type: 'content_policy_violation' }] }, 422);
       }
+      if (entry.model === 'openrouter/router') return json({ output: sorted(entry.input.system_prompt, entry.input.prompt) });
       const result = RESULTS[entry.model]();
       if (entry.prompt.includes('flaky')) result.images = [{ url: link('flaky.png') }];
       return json(result);
@@ -202,7 +216,10 @@ Bun.serve({
         }
         if (step(entry) !== 'done') return json({ status: 'processing', output: null, logs: ` ${entry.polls * 30}%|###  |` });
         if (entry.prompt.includes('forbidden')) return json({ status: 'failed', error: 'CUDA out of memory', output: null });
-        return json({ status: 'succeeded', output: RESULTS[entry.model]() });
+        // Replicate has no system prompt of its own here: the instructions lead the prompt.
+        const [asked, text] = entry.prompt.split('\n\nThe text:\n');
+        const topics = text === undefined ? null : sorted(asked, text);
+        return json({ status: 'succeeded', output: topics ? topics.match(/.{1,7}/gs) : RESULTS[entry.model]() });
       }
       const model = /^v1\/models\/([^/]+)\/([^/]+)$/.exec(path);
       const found = model && CATALOG.replicate.find(({ owner, name }) => owner === model[1] && name === model[2]);
@@ -236,7 +253,8 @@ Bun.serve({
       if (route === 'v1') {
         const { model, messages, ...settings } = await request.json();
         said({ ...settings, messages: messages.map(({ role, content }) => ({ role, content: Array.isArray(content) ? content.map((part) => (part.image_url ? { type: part.type, url: short(part.image_url.url) } : part)) : content })) }, model);
-        return json({ choices: [{ message: { role: 'assistant', content: 'I see a test card' } }] });
+        const topics = sorted(messages[0].content, messages.at(-1).content);
+        return json({ choices: [{ message: { role: 'assistant', content: topics ?? 'I see a test card' } }] });
       }
       if (route === 'fal-ai') {
         const known = /^(.+)\/requests\/([\w-]+)(\/status)?$/.exec(inner);
@@ -320,6 +338,11 @@ Bun.serve({
       if (response_format?.type === 'audio') {
         say({ event: 'submit', provider: 'gemini', model, input: { text: input[0].content[0].text } });
         return json({ steps: [{ type: 'model_output', content: [{ type: 'audio', mime_type: 'audio/mpeg', data: MEDIA['voice.mp3'] }] }] });
+      }
+      const topics = sorted(system_instruction, input[0]?.text);
+      if (topics) {
+        say({ event: 'submit', provider: 'gemini', model, input: { system_instruction, text: input[0].text } });
+        return json({ steps: [{ type: 'model_output', content: [{ type: 'text', text: topics }] }] });
       }
       // A split is answered with parts of equal numbers of sentences.
       const split = /into exactly (\d+) consecutive parts/.exec(system_instruction ?? '');

@@ -403,6 +403,47 @@ async function splitting(p: Project, { events }: Mock) {
   }
 }
 
+/** A text sorted into topics by each of the services that have language models. */
+async function topicSplitting(p: Project, { events }: Mock) {
+  const run = crypto.randomUUID().slice(0, 8);
+  const text = `Price is ten ${run}. We ship on Monday. The price may change. Delivery is free.`;
+  const services = { gemini: 'g', huggingface: 'hf', apipass: 'api', fal: 'fal', replicate: 'rep' } as const;
+  const accounts = new Map<string, string>();
+  try {
+    for (const [provider, prefix] of Object.entries(services)) {
+      const { id } = await http<KeyAccountDTO>('POST', '/keystore', { provider, name: `e2e topics ${provider} ${run}` }, 201);
+      accounts.set(provider, id);
+      await http('POST', `/keystore/${id}/keys`, { key: `${prefix}-topics-${crypto.randomUUID()}` }, 201);
+    }
+    await p.save(build(
+      ['text', 'value.text', { value: text }],
+      ...Object.keys(services).map((service): Spec => [service, 'ai.topic-splitter', { service, topics: 2, account: accounts.get(service) }, { 'in:text': 'text.value' }]),
+      ['named', 'ai.topic-splitter', { topics: 3, names: 'Price\nDelivery', account: accounts.get('gemini') }, { 'in:text': 'text.value' }],
+      ['shout', 'text.case', { mode: 'upper' }, { 'in:text': 'gemini.topic.2' }],
+      // A key is never sent to a service it does not belong to.
+      ['wrong', 'ai.topic-splitter', { service: 'gemini', topics: 2, model: `wrong-${run}`, account: accounts.get('fal') }, { 'in:text': 'text.value' }],
+    ));
+    const { state } = await p.run();
+    const said = (id: string, name: string) => {
+      const artifact = state[id]?.outputs?.[name];
+      return artifact && 'value' in artifact ? String(artifact.value) : undefined;
+    };
+    for (const service of Object.keys(services)) {
+      check(
+        `topics: ${service} sorts the text, each topic gathered from the whole of it`,
+        said(service, 'topic.1') === `Price is ten ${run}.\n\nThe price may change.` && said(service, 'topic.2') === 'We ship on Monday.\n\nDelivery is free.' && said(service, 'title.2') === 'found 2',
+        state[service],
+      );
+    }
+    check('topics: named ones keep their names, the rest is named by the model', said('named', 'title.1') === 'Price' && said('named', 'title.2') === 'Delivery' && said('named', 'title.3') === 'found 3' && said('named', 'topic.3') === 'The price may change.', state.named);
+    check('topics: a topic feeds the next node', said('shout', 'text') === 'WE SHIP ON MONDAY.\n\nDELIVERY IS FREE.', state.shout);
+    const leaked = events.filter((e) => e.event === 'submit' && e.model === `wrong-${run}`);
+    check('topics: an account of another service is refused', /от fal\.ai, а нужен Google Gemini/.test(state.wrong?.error ?? '') && leaked.length === 0, [state.wrong, leaked]);
+  } finally {
+    for (const id of accounts.values()) await http('DELETE', `/keystore/${id}`, undefined, 204);
+  }
+}
+
 async function wording(p: Project) {
   const salt = crypto.randomUUID().slice(0, 8);
   const graph = build(
@@ -1258,7 +1299,7 @@ await Promise.all([
   scenario('remotion', (p) => remotion(p)),
   scenario('vision', (p) => visionAndReels(p)),
   scenario('text', (p) => wording(p)),
-  ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock))] : []),
+  ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock)), scenario('topics', (p) => topicSplitting(p, mock))] : []),
 ]);
 await mock?.stop();
 

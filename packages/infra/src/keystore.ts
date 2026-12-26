@@ -78,6 +78,15 @@ export async function fetchOfAccount(accountId: string): Promise<Fetch> {
   return fetchFor(account);
 }
 
+/** A key is only ever sent to the service it belongs to, whatever a graph says. */
+export async function requireProvider(accountId: string, provider: ProviderId): Promise<void> {
+  const [account] = await db.select().from(keyAccounts).where(eq(keyAccounts.id, accountId));
+  if (!account) throw new NodeError('Аккаунт с ключами удалён, выберите другой');
+  if (account.provider !== provider) {
+    throw new NodeError(`Аккаунт «${account.name}» от ${PROVIDERS[account.provider].label}, а нужен ${PROVIDERS[provider].label}: выберите другой`);
+  }
+}
+
 /** Tries the proxy again and remembers how it went. */
 export async function refreshProxy(account: KeyAccountRow): Promise<void> {
   const result = await openProxy(account)

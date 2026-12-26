@@ -202,6 +202,17 @@ export function changeEdges(changes: EdgeChangeset<FlowEdge>): void {
 /** Not randomUUID(): browsers hide it on plain http, unless the address is localhost. */
 const newId = () => crypto.getRandomValues(new Uint32Array(1))[0]!.toString(16).padStart(8, '0');
 
+/** The service whose accounts a node chooses from. */
+export function providerOf(
+  { nodes }: { nodes: readonly { id: string; data: { type: string; params: Record<string, unknown> } }[] },
+  nodeId: string | null,
+  source: string | { from: string },
+): string {
+  if (typeof source === 'string') return source;
+  const node = nodes.find((node) => node.id === nodeId);
+  return String(node?.data.params[source.from] ?? registry.get(node?.data.type ?? '')?.defaults[source.from] ?? '');
+}
+
 /**
  * The budget for a new node: the one its neighbours already spend, or the only one there is.
  * Between several nothing is guessed, because they exist to be kept apart.
@@ -217,7 +228,10 @@ function defaultAccount(provider: string): string | null {
 function insertNode(type: string, position: XYPosition, params: Record<string, unknown>): string {
   const definition = registry.get(type)!;
   const payer = definition.params.account?.control;
-  const account = payer?.type === 'account' ? { account: defaultAccount(payer.provider) } : {};
+  const chosen = { ...definition.defaults, ...params };
+  const account = payer?.type === 'account'
+    ? { account: defaultAccount(typeof payer.provider === 'string' ? payer.provider : String(chosen[payer.provider.from])) }
+    : {};
   const node = toFlowNode({ id: newId(), type, position, params: { ...definition.defaults, ...account, ...params } });
   const { nodes, edges } = get();
   set(
@@ -323,11 +337,15 @@ export function insertAdapter(type: string, link: Link): void {
 export function setParam(nodeId: string, name: string, value: unknown): void {
   remember(`${nodeId}.${name}`);
   const { nodes, edges } = get();
+  // An account belongs to one service: choosing another service chooses again who pays.
+  const payer = registry.get(nodes.find((node) => node.id === nodeId)?.data.type ?? '')?.params.account?.control;
+  const moved = payer?.type === 'account' && typeof payer.provider !== 'string' && payer.provider.from === name;
+  const changes = moved ? { [name]: value, account: defaultAccount(String(value)) } : { [name]: value };
   set(
     withIssues({
       nodes: nodes.map((node) =>
         node.id === nodeId
-          ? { ...node, data: { ...node.data, params: { ...node.data.params, [name]: value } } }
+          ? { ...node, data: { ...node.data, params: { ...node.data.params, ...changes } } }
           : node,
       ),
       edges,

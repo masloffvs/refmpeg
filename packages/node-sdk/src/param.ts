@@ -26,7 +26,8 @@ export type ParamControl =
   | { type: 'color'; sampleFrom?: string }
   | { type: 'timecode'; min: number; max: number | undefined }
   | { type: 'asset'; accept: MediaKind }
-  | { type: 'account'; provider: string };
+  /** `provider` is a name, or `{ from }`: the parameter of the node that names it. */
+  | { type: 'account'; provider: string | { from: string } };
 
 /**
  * `S` is the value stored in the graph, `R` is what `processing()` sees.
@@ -184,7 +185,7 @@ export const Param = {
    * A keystore account of `provider`: whose budget pays. Not a part of the cache key, because the
    * same request gives the same result no matter who paid for it.
    */
-  account(o: { provider: string }): ParamDef<string | null, string> {
+  account(o: { provider: string | { from: string } }): ParamDef<string | null, string> {
     return {
       schema: z.uuid().nullable(),
       label: 'Account',
