@@ -28,7 +28,7 @@ export interface NodeMeta {
 
 /** A request to a neural network of a provider whose keys are in the keystore. */
 export interface ModelCall {
-  provider: 'fal' | 'replicate' | 'huggingface' | 'gemini';
+  provider: 'fal' | 'replicate' | 'huggingface' | 'apipass' | 'gemini';
   /** The budget that pays. */
   accountId: string;
   model: string;

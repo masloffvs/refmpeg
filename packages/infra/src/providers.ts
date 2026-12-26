@@ -57,13 +57,18 @@ export function refusalText(status: number, body: string): string {
   return `ответ ${status}`;
 }
 
-/** A free request that only answers to a valid key. */
-const CHECKS: Record<ProviderId, ((key: string) => [url: string, headers: Record<string, string>]) | null> = {
+/** A free request that only answers to a valid key: success, or one of the `accepted` refusals. */
+type Check = (key: string) => [url: string, headers: Record<string, string>, accepted?: number[]];
+const CHECKS: Record<ProviderId, Check | null> = {
   fal: (key) => ['https://api.fal.ai/v1/models?limit=1', { authorization: `Key ${key}` }],
   gemini: (key) => ['https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', { 'x-goog-api-key': key }],
   openai: (key) => ['https://api.openai.com/v1/models', { authorization: `Bearer ${key}` }],
   replicate: (key) => ['https://api.replicate.com/v1/account', { authorization: `Bearer ${key}` }],
   huggingface: (key) => ['https://huggingface.co/api/whoami-v2', { authorization: `Bearer ${key}` }],
+  // There is no cheaper question: a task that does not exist is only looked for with a key that is good.
+  apipass: (key) => [
+    'https://api.apipass.dev/api/v1/jobs/recordInfo?taskId=remppeg-key-check', { authorization: `Bearer ${key}` }, [400, 404, 422],
+  ],
   elevenlabs: (key) => ['https://api.elevenlabs.io/v1/models', { 'xi-api-key': key }],
   other: null,
 };
@@ -72,12 +77,12 @@ const CHECKS: Record<ProviderId, ((key: string) => [url: string, headers: Record
 export async function checkKey(provider: ProviderId, key: string, fetch: Fetch): Promise<boolean> {
   const request = CHECKS[provider]?.(key);
   if (!request) return false;
-  const [url, headers] = request;
+  const [url, headers, accepted = []] = request;
   // A redirect could carry the key to another host.
   const response = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(8_000) });
   const body = await response.text();
   const refused = keyErrorFrom(response.status, body, response.headers.get('retry-after'));
   if (refused) throw refused;
-  if (response.ok || /missing_permissions/i.test(body)) return true;
+  if (response.ok || accepted.includes(response.status) || /missing_permissions/i.test(body)) return true;
   throw new Error(BLOCKED.test(body) ? refusalText(response.status, body) : `провайдер ответил ${response.status}`);
 }

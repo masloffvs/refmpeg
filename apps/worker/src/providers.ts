@@ -26,7 +26,7 @@ export interface QueuedProvider {
   cancel(call: ModelCall, id: string, access: Access): Promise<unknown>;
 }
 
-const mimeOf = (path: string) => MIME[extname(path).toLowerCase()] ?? 'application/octet-stream';
+export const mimeOf = (path: string) => MIME[extname(path).toLowerCase()] ?? 'application/octet-stream';
 
 const minutes = (count: number) => AbortSignal.timeout(count * 60_000);
 

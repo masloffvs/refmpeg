@@ -636,6 +636,7 @@ async function models(p: Project, { events }: Mock, picture: File, tone: File) {
     check('money: without an account nothing starts', bad.issues.some((issue) => issue.nodeId === 'unpaid') && !bad.jobs.some((job) => job.nodeId === 'unpaid'), bad.issues);
 
     await huggingFace(p, events, pic, run, accounts);
+    await apipass(p, events, pic, run);
 
     await p.save(build(pic, node('f', EDIT, { prompt: `forever ${run} a` }, { 'in:image_urls.1': 'pic.image' }), node('r', FLUX, { prompt: `forever ${run} b` })));
     const { runId } = await p.start();
@@ -694,6 +695,63 @@ async function huggingFace(p: Project, events: Mock['events'], pic: Spec, run: s
   check('hugging face: speech is uploaded as it is', of('openai/whisper-large-v3')?.input.type.startsWith('audio/') && of('openai/whisper-large-v3')!.input.size > 1000, of('openai/whisper-large-v3'));
   check('hugging face: chat gets the picture and the settings', sent(`hf-look ${run}`)[0]?.input.max_tokens === 50 && sent(`hf-look ${run}`)[0]?.input.messages[0].content[1].url.startsWith('data:image/png'), sent(`hf-look ${run}`));
   check('money: hugging face is asked once per node', ['flux', 'wave', 'voice', 'quick', 'slow', 'paint', 'hello', 'look'].every((name) => sent(`hf-${name} ${run}`).length === 1) && events.filter((e) => e.provider === 'hf').every((e) => e.key === 'hf-only-'), events.filter((e) => e.provider === 'hf').map((e) => e.model));
+}
+
+/** ApiPass: files go to its storage, a model is a task, a language model is a chat. */
+async function apipass(p: Project, events: Mock['events'], pic: Spec, run: string) {
+  const { id: account } = await http<KeyAccountDTO>('POST', '/keystore', { provider: 'apipass', name: `e2e apipass ${run}` }, 201);
+  try {
+    // The key without credits is the older one, so it is asked first.
+    for (const name of ['api-bad', 'api-poor', 'api-rich']) {
+      await http('POST', `/keystore/${account}/keys`, { key: `${name}-${crypto.randomUUID()}` }, 201);
+    }
+    const keys = (await http<KeyAccountDTO[]>('GET', '/keystore')).find(({ id }) => id === account)!.keys;
+    check('apipass: a wrong key is told apart without paying', keys.map((key) => key.state).join() === 'invalid,ok,ok', keys);
+
+    const found = await http<CatalogModelDTO[]>('GET', '/catalog?provider=apipass&query=');
+    check('apipass: the catalogue has everything but social networks', found.length === 5 && !found.some((model) => model.model === 'twitter/mock'), found);
+    await http('POST', '/models', { provider: 'apipass', model: 'twitter/mock' }, 422);
+    await http('POST', '/models', { provider: 'apipass', model: 'mock/nothing' }, 422);
+    const manifests = await Promise.all(found.map(({ model }) => http<ModelManifest>('POST', '/models', { provider: 'apipass', model })));
+    const node = (id: string, model: string, params: object, links: Record<string, string> = {}): Spec => {
+      const definition = defineModel(manifests.find((manifest) => manifest.model === model)!);
+      return [id, definition.id, { ...definition.defaults, account, ...params }, links];
+    };
+    const tone: Spec = ['tone', 'audio.volume', { gain: -1 - Math.random() * 5 }, { 'in:audio': 'song.audio.1' }];
+    await p.save(build(
+      pic,
+      node('paint', 'mock/painter', { prompt: `ap-paint ${run}`, channel: 'official' }, { 'in:image_input.1': 'pic.image' }),
+      node('film', 'mock-video', { prompt: `ap-film ${run}`, return_last_frame: true }, { 'in:first_frame_url': 'pic.image' }),
+      node('song', 'suno/generate', { prompt: `ap-song ${run}`, extra: '{"vocalGender":"f"}' }),
+      tone,
+      node('heard', 'mock/transcribe', {}, { 'in:audio_url': 'tone.audio' }),
+      node('chat', 'mock-chat', { prompt: `ap-chat ${run}` }, { 'in:image': 'pic.image' }),
+    ));
+    const { jobs, state } = await p.run();
+    const failed = jobs.filter((job) => job.status !== 'completed').map((job) => [job.nodeId, job.error]);
+    const value = (id: string, name: string) => {
+      const artifact = state[id]?.outputs?.[name];
+      return artifact && 'value' in artifact ? artifact.value : undefined;
+    };
+    const kinds = [['paint', 'image', 'image'], ['film', 'video', 'video'], ['film', 'last_frame', 'image'], ['song', 'audio.1', 'audio'], ['song', 'audio.2', 'audio']] as const;
+    check('apipass: tasks give their files back', kinds.every(([id, name, kind]) => state[id]?.outputs?.[name]?.kind === kind), failed);
+    check('apipass: text comes from speech and chat, ids from music', value('heard', 'text') === 'words from ApiPass' && value('chat', 'text') === 'ApiPass says hello' && String(value('song', 'data')).includes('song-1') && Boolean(value('song', 'task_id')), [failed, state.heard, state.chat, state.song]);
+
+    const sent = (text: string) => events.filter((e) => e.provider === 'apipass' && e.event === 'submit' && JSON.stringify(e.input).includes(text));
+    const stored = (link: unknown) => String(link).startsWith('https://cdn.apipass.dev/remppeg/');
+    const paint = sent(`ap-paint ${run}`)[0]?.input;
+    check('apipass: a picture goes to their storage and travels as a link', paint?.image_input.length === 1 && stored(paint.image_input[0]) && paint.channel === 'official', paint);
+    check('apipass: extra parameters join the input', sent(`ap-song ${run}`)[0]?.input.vocalGender === 'f', sent(`ap-song ${run}`));
+    const chat = sent(`ap-chat ${run}`)[0]?.input;
+    check('apipass: chat gets the picture as a link and no streaming', stored(chat?.messages[0].content[1].image_url.url) && chat.stream === false, chat);
+    check('money: ApiPass moves on to a key with credits and asks once', events.some((e) => e.provider === 'apipass' && e.event === 'refused') && ['paint', 'film', 'song', 'chat'].every((name) => sent(`ap-${name} ${run}`).length === 1) && events.filter((e) => e.provider === 'apipass' && e.event === 'submit').every((e) => e.key === 'api-rich'), events.filter((e) => e.provider === 'apipass').map((e) => [e.event, e.model, e.key]));
+
+    await p.save(build(pic, node('no', 'mock/painter', { prompt: `forbidden ${run}` })));
+    const bad = await p.run();
+    check('apipass: a failed task is told in its own words', String(bad.state.no?.error).includes('content policy'), bad.state.no);
+  } finally {
+    await http('DELETE', `/keystore/${account}`, undefined, 204);
+  }
 }
 
 async function gateway(p: Project, picture: File) {

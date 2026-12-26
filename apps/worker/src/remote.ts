@@ -3,6 +3,7 @@ import { fetchOfAccount, KeyError, NoKeyError, redis, reopenKey, withKey, type F
 import {
   NodeError, type MediaFile, type MediaInfo, type MediaKind, type ModelCall, type ProcessingContext,
 } from '@remppeg/node-sdk';
+import { pollApipass, sendApipass, uploadApipass } from './apipass.ts';
 import { MIME } from './artifacts.ts';
 import { probe } from './ffmpeg-runner.ts';
 import { pollHuggingFace, sendHuggingFace } from './huggingface.ts';
@@ -87,6 +88,14 @@ const SERVICES: Record<ModelCall['provider'], Service> = {
     send: sendHuggingFace,
     poll: (call, id, access) => pollHuggingFace(call.version!, id, access),
     // The router has no way to stop what it has passed on.
+    cancel: async () => {},
+  },
+  apipass: {
+    label: 'ApiPass',
+    prepare: (call, access) => replaceFiles(call.input, (file) => uploadApipass(file, access)),
+    send: sendApipass,
+    poll: (call, id, access) => pollApipass(call.version!, id, access),
+    // Their API has no way to stop a task.
     cancel: async () => {},
   },
   gemini: {
@@ -229,7 +238,11 @@ export function remoteCalls({ job, inputHash, signal, tempFile, report }: Option
       const response = await (inline ? fetch(url) : fetchFile!(url, { signal }));
       if (!response.ok) throw new Error(`Файл модели не скачался: ${response.status}`);
       const path = tempFile(extensionOf(response.headers.get('content-type') ?? '', url));
-      await Bun.write(path, response);
+      await Bun.write(path, response).catch((error) => {
+        if (signal.aborted) throw error;
+        // Running the node again fetches the same result, without paying for it twice.
+        throw new Error(`Файл модели не скачался целиком: связь обрывается. Задайте аккаунту прокси и запустите ещё раз\n${url.slice(0, 300)}`);
+      });
 
       // A result that cannot be used is paid for all the same, so the message keeps the way to it.
       const where = inline ? '' : `\n${url}`;

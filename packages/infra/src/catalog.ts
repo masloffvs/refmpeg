@@ -1,6 +1,7 @@
 import { NodeError } from '@remppeg/node-sdk';
 import {
-  defineModel, falSource, hubMappings, huggingFaceModel, isHubTask, isModelType, pickProvider, readModel, registry, replicateSource,
+  apipassModel, defineModel, falSource, hubMappings, huggingFaceModel, isApipassTask, isHubTask, isModelType, pickProvider, readModel,
+  registry, replicateSource,
   type CatalogProvider, type ModelManifest, type ModelSource,
 } from '@remppeg/nodes';
 import type { CatalogModelDTO } from '@remppeg/protocol';
@@ -14,13 +15,19 @@ import { keyAccounts, models } from './schema.ts';
 const LABEL = { fal: 'fal.ai', replicate: 'Replicate' } as const;
 type ListedProvider = keyof typeof LABEL;
 
+/** An answer may start and then stop, which some networks do to sites they do not like. */
+const bodyOf = (label: string, response: Response) =>
+  response.text().catch(() => {
+    throw new NodeError(`${label} не отдал ответ целиком: связь обрывается. Если так каждый раз, задайте его аккаунту прокси`);
+  });
+
 /** Asks the catalogue with a key of any account of the provider, through the proxy of that account. */
 async function ask(provider: ListedProvider, url: string): Promise<any> {
   const get = async (fetch: Fetch, headers: Record<string, string>) => {
     const response = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(20_000) }).catch((error) => {
       throw error instanceof NodeError ? error : new NodeError(`Каталог ${LABEL[provider]} не отвечает`);
     });
-    const body = await response.text();
+    const body = await bodyOf(LABEL[provider], response);
     if (response.ok) return JSON.parse(body);
     const refused = headers.authorization ? keyErrorFrom(response.status, body, response.headers.get('retry-after')) : null;
     if (refused) throw refused;
@@ -50,23 +57,58 @@ async function ask(provider: ListedProvider, url: string): Promise<any> {
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
-/** The Hub is open to everybody, so no key is spent on looking; only the proxy of an account is used. */
-async function askHub(path: string): Promise<any> {
+/** A catalogue that is open to everybody: no key is spent on looking, only the proxy of an account is used. */
+async function askOpen(provider: 'huggingface' | 'apipass', url: string, missing: string): Promise<any> {
+  const label = provider === 'apipass' ? 'ApiPass' : 'Hugging Face';
   const [account] = await db
     .select()
     .from(keyAccounts)
-    .where(eq(keyAccounts.provider, 'huggingface'))
+    .where(eq(keyAccounts.provider, provider))
     .orderBy(asc(keyAccounts.createdAt))
     .limit(1);
   const fetch = account ? await fetchFor(account) : directFetch;
-  const response = await fetch(`https://huggingface.co/api/models${path}`, { signal: AbortSignal.timeout(20_000) }).catch((error) => {
-    throw error instanceof NodeError ? error : new NodeError('Каталог Hugging Face не отвечает');
+  const response = await fetch(url, { signal: AbortSignal.timeout(20_000) }).catch((error) => {
+    throw error instanceof NodeError ? error : new NodeError(`Каталог ${label} не отвечает`);
   });
-  const body = await response.text();
+  const body = await bodyOf(label, response);
   if (response.ok) return JSON.parse(body);
-  // A model that does not exist is answered like a private one.
-  if (response.status === 401 || response.status === 404) throw new NodeError('На Hugging Face нет такой открытой модели');
-  throw new NodeError(`Каталог Hugging Face: ${refusalText(response.status, body)}`);
+  // Hugging Face answers about a model that does not exist like about a private one.
+  if (response.status === 401 || response.status === 404) throw new NodeError(missing);
+  throw new NodeError(`Каталог ${label}: ${refusalText(response.status, body)}`);
+}
+const askHub = (path: string) =>
+  askOpen('huggingface', `https://huggingface.co/api/models${path}`, 'На Hugging Face нет такой открытой модели');
+const askApipass = (path: string) => askOpen('apipass', `https://api.apipass.dev/v1/models${path}`, 'На ApiPass нет такой модели');
+
+async function searchApipass(query: string): Promise<CatalogModelDTO[]> {
+  const { models: groups } = await askApipass('');
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return (groups as any[])
+    .flatMap((group) =>
+      (group.endpoints as any[])
+        .filter((endpoint) => isApipassTask(endpoint.task_type))
+        .filter((endpoint) => {
+          const about = `${endpoint.name} ${endpoint.display_name} ${endpoint.task_type} ${group.display_name} ${group.brand}`.toLowerCase();
+          return words.every((word) => about.includes(word));
+        })
+        .map((endpoint) => ({
+          provider: 'apipass' as const,
+          model: text(endpoint.name),
+          title: text(endpoint.display_name) || text(endpoint.name),
+          description: text(group.description),
+          category: text(endpoint.task_type_name),
+          imageUrl: group.thumbnail_url ?? null,
+        })),
+    )
+    .slice(0, 60);
+}
+
+async function describeApipass(model: string): Promise<ModelManifest> {
+  const info = await askApipass(`/types/${encodeURIComponent(model)}`);
+  if (!isApipassTask(info.task_type ?? '')) throw new NodeError('Модели для соцсетей редактор не запускает');
+  const manifest = apipassModel(info);
+  if (!manifest) throw new NodeError('У этой модели нет описания входов: запустить её нодой нельзя');
+  return manifest;
 }
 const HUB_FIELDS = 'expand[]=pipeline_tag&expand[]=inferenceProviderMapping';
 
@@ -99,6 +141,7 @@ async function describeHub(model: string): Promise<ModelManifest> {
 
 export async function searchModels(provider: CatalogProvider, query: string): Promise<CatalogModelDTO[]> {
   if (provider === 'huggingface') return searchHub(query);
+  if (provider === 'apipass') return searchApipass(query);
   if (provider === 'fal') {
     const search = new URLSearchParams({ limit: '30', status: 'active', ...(query ? { q: query } : {}) });
     const { models: found } = await ask('fal', `https://api.fal.ai/v1/models?${search}`);
@@ -129,6 +172,7 @@ export async function searchModels(provider: CatalogProvider, query: string): Pr
 
 async function describe(provider: CatalogProvider, model: string): Promise<ModelManifest> {
   if (provider === 'huggingface') return describeHub(model);
+  if (provider === 'apipass') return describeApipass(model);
   let source: ModelSource | null;
   if (provider === 'fal') {
     const search = new URLSearchParams({ endpoint_id: model, expand: 'openapi-3.0' });

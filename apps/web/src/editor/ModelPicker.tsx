@@ -11,17 +11,20 @@ const PROVIDERS = [
   { id: 'fal', label: 'fal.ai' },
   { id: 'replicate', label: 'Replicate' },
   { id: 'huggingface', label: 'Hugging Face' },
+  { id: 'apipass', label: 'ApiPass' },
 ] as const;
 type Provider = (typeof PROVIDERS)[number]['id'];
 
 /** Accepts what people paste: a page of the model or its name. */
 function exactModel(text: string): { provider: Provider | null; model: string } | null {
-  const url = /^(?:https?:\/\/)?(?:www\.)?(fal\.ai\/models|replicate\.com|huggingface\.co)\/([^?#\s]+)/.exec(text.trim());
+  const url = /^(?:https?:\/\/)?(?:www\.)?(fal\.ai\/models|replicate\.com|huggingface\.co|apipass\.dev\/model)\/([^?#\s]+)/.exec(text.trim());
   if (url) {
     const path = url[2]!.replace(/\/+$/, '');
     const name = path.split('/').slice(0, 2).join('/');
     if (url[1] === 'replicate.com') return { provider: 'replicate', model: name };
     if (url[1] === 'huggingface.co') return { provider: 'huggingface', model: name };
+    // Their page is `group/maker_model` for the model `maker/model`.
+    if (url[1] === 'apipass.dev/model') return { provider: 'apipass', model: path.split('/').at(-1)!.replaceAll('_', '/') };
     return { provider: 'fal', model: path.replace(/\/(api|playground|examples)$/, '') };
   }
   return /^[\w.-]+(\/[\w.-]+)+$/.test(text.trim()) ? { provider: null, model: text.trim() } : null;

@@ -1,3 +1,4 @@
+export * from './apipass.ts';
 export * from './define.ts';
 export * from './huggingface.ts';
 export * from './manifest.ts';

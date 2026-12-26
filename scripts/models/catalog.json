@@ -2607,5 +2607,177 @@
     }
    ]
   }
+ ],
+ "apipass": [
+  {
+   "name": "mock/painter",
+   "display_name": "Mock Painter",
+   "brand": "Mock",
+   "task_type": "text-to-image",
+   "description": "Mock Painter for tests",
+   "playground_config": {
+    "inputForm": {
+     "fields": [
+      {
+       "name": "prompt",
+       "type": "textarea",
+       "required": true,
+       "maxLength": 2000,
+       "defaultValue": "a demo that must not be prefilled"
+      },
+      {
+       "name": "image_input",
+       "type": "file",
+       "fileType": "image",
+       "maxFiles": 3,
+       "required": false
+      },
+      {
+       "name": "aspect_ratio",
+       "type": "select",
+       "options": [
+        {
+         "value": "1:1"
+        },
+        {
+         "value": "16:9"
+        }
+       ],
+       "defaultValue": "1:1"
+      },
+      {
+       "name": "google_search",
+       "type": "switch",
+       "defaultValue": false
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "mock-video",
+   "display_name": "Mock Video",
+   "brand": "Mock",
+   "task_type": "image-to-video",
+   "description": "Mock Video for tests",
+   "playground_config": {
+    "inputForm": {
+     "fields": [
+      {
+       "name": "prompt",
+       "type": "textarea",
+       "required": true,
+       "maxLength": 2000
+      },
+      {
+       "name": "first_frame_url",
+       "type": "file",
+       "fileType": "image",
+       "maxFiles": 1,
+       "required": true
+      },
+      {
+       "name": "duration",
+       "type": "slider",
+       "min": 4,
+       "max": 10,
+       "step": 1,
+       "defaultValue": 5
+      },
+      {
+       "name": "return_last_frame",
+       "type": "switch",
+       "defaultValue": false
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "suno/generate",
+   "display_name": "Mock Suno",
+   "brand": "Mock",
+   "task_type": "text-to-music",
+   "description": "Mock Suno for tests",
+   "playground_config": {
+    "inputForm": {
+     "fields": [
+      {
+       "name": "prompt",
+       "type": "textarea",
+       "required": true,
+       "maxLength": 2000
+      },
+      {
+       "name": "style",
+       "type": "input"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "mock/transcribe",
+   "display_name": "Mock Transcribe",
+   "brand": "Mock",
+   "task_type": "speech-to-text",
+   "description": "Mock Transcribe for tests",
+   "playground_config": {
+    "inputForm": {
+     "fields": [
+      {
+       "name": "audio_url",
+       "type": "textarea",
+       "required": true
+      },
+      {
+       "name": "timestamps",
+       "type": "switch"
+      }
+     ]
+    }
+   },
+   "input_schema": {
+    "type": "object",
+    "required": [
+     "audio_url"
+    ],
+    "properties": {
+     "audio_url": {
+      "type": "string"
+     },
+     "timestamps": {
+      "type": "boolean",
+      "default": false
+     }
+    }
+   }
+  },
+  {
+   "name": "mock-chat",
+   "display_name": "Mock Chat",
+   "brand": "Mock",
+   "task_type": "text-to-text",
+   "description": "Mock Chat for tests"
+  },
+  {
+   "name": "twitter/mock",
+   "display_name": "Mock Tweet",
+   "brand": "Mock",
+   "task_type": "social-media-api",
+   "description": "Mock Tweet for tests",
+   "playground_config": {
+    "inputForm": {
+     "fields": [
+      {
+       "name": "prompt",
+       "type": "textarea",
+       "required": true,
+       "maxLength": 2000
+      }
+     ]
+    }
+   }
+  }
  ]
 }

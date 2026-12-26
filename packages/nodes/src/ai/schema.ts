@@ -114,7 +114,7 @@ const HINTS: Record<MediaKind, RegExp> = {
   image: /mask|frame|\bface\b|logo|sketch|depth|\bpose\b|garment|avatar|selfie|background|style|canny|texture|thumbnail/,
 };
 const NOT_MEDIA =
-  /lora|weight|checkpoint|\bmodel\b|webhook|callback|config|\bzip\b|\btar\b|archive|dataset|training|embedding|\bfont\b|website|\bpage\b|\blink\b|\bmesh\b|\bglb\b|\bobj\b|\bply\b|\bpdf\b|document|subtitle|\bsrt\b|\bjson\b|\bnpz\b|\bpkl\b|safetensors|\btxt\b|\bcsv\b|\bvtt\b|\bweb\b|bounding|\bboxes\b|coordinates|\bid\b/;
+  /lora|weight|checkpoint|\bmodel\b|webhook|callback|config|\bzip\b|\btar\b|archive|dataset|training|embedding|\bfont\b|website|\bpage\b|\blink\b|\bmesh\b|\bglb\b|\bobj\b|\bply\b|\bpdf\b|document|youtube|subtitle|\bsrt\b|\bjson\b|\bnpz\b|\bpkl\b|safetensors|\btxt\b|\bcsv\b|\bvtt\b|\bweb\b|bounding|\bboxes\b|coordinates|\bid\b/;
 
 const words = (text: string) => text.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-./]+/g, ' ').toLowerCase();
 /** The kind named last wins: `video_mask_image` is an image, `image_to_video` a video. */

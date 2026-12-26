@@ -10,6 +10,8 @@ interface Socket {
 
 const server = Bun.serve<Socket>({
   port: Number(process.env.PORT ?? 4000),
+  // Seconds. A catalogue of a provider is waited for 20, and the default of 10 would cut the answer to the editor first.
+  idleTimeout: 45,
   fetch(request, server) {
     const url = new URL(request.url);
     if (url.pathname !== '/ws') return app.fetch(request);

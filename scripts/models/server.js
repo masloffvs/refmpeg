@@ -62,8 +62,59 @@ Bun.serve({
     if (host === 'upload.mock' && method === 'PUT') {
       const bytes = await request.arrayBuffer();
       uploads.set(path, { bytes, type: request.headers.get('content-type') });
-      say({ event: 'upload', provider: 'fal', size: bytes.byteLength, type: request.headers.get('content-type'), leaked: key !== '' });
+      say({ event: 'upload', provider: path.startsWith('remppeg/') ? 'apipass' : 'fal', size: bytes.byteLength, type: request.headers.get('content-type'), leaked: key !== '' });
       return new Response('');
+    }
+
+    // Their storage: a signed address first, the public one follows from the name.
+    if (host === 'apipass.dev' && path === 'api/presigned-url') {
+      const { fileName } = await request.json();
+      return json({ status: 200, data: `https://upload.mock/${fileName}` });
+    }
+    if (host === 'api.apipass.dev') {
+      if (path === 'v1/models') {
+        const models = CATALOG.apipass.map(({ name, display_name, brand, task_type, description }) => ({
+          slug: name, brand, display_name, description, thumbnail_url: null,
+          endpoints: [{ name, display_name, task_type, task_type_name: task_type }],
+        }));
+        return json({ total: models.length, models });
+      }
+      if (path.startsWith('v1/models/types/')) {
+        const found = CATALOG.apipass.find(({ name }) => name === decodeURIComponent(path.slice('v1/models/types/'.length)));
+        return found ? json(found) : json({ detail: 'Model type not found' }, 404);
+      }
+      if (!key || key.startsWith('api-bad')) return json({ detail: 'Invalid API key.' }, 401);
+      if (path === 'api/v1/jobs/createTask') {
+        // A refusal inside a successful answer.
+        if (key.startsWith('api-poor')) {
+          say({ event: 'refused', provider: 'apipass' });
+          return json({ code: 402, msg: 'Insufficient credits' });
+        }
+        const { model, channel, input } = await request.json();
+        return json({ code: 200, message: 'success', data: { taskId: accept('apipass', model, { ...input, channel }, key) } });
+      }
+      if (path === 'api/v1/jobs/recordInfo') {
+        const entry = requests.get(url.searchParams.get('taskId'));
+        if (!entry) return json({ detail: 'Task not found' }, 404);
+        if (step(entry) !== 'done') return json({ code: 200, data: { state: 'generating' } });
+        if (entry.prompt.includes('forbidden')) return json({ code: 501, data: { state: 'fail', failCode: '500', failMsg: 'Rejected by the content policy' } });
+        const result = {
+          'mock/painter': { resultUrls: [link('one.png')] },
+          'mock-video': { resultUrls: [link('clip.mp4'), link('two.png')] },
+          'suno/generate': { data: [{ id: 'song-1', audio_url: link('voice.mp3'), image_url: link('one.png') }, { id: 'song-2', audio_url: link('voice.mp3'), image_url: link('one.png') }] },
+          'mock/transcribe': { resultObject: { text: 'words from ApiPass' } },
+        }[entry.model];
+        return json({ code: 200, data: { state: 'success', resultJson: JSON.stringify(result) } });
+      }
+      if (path === 'v1/chat/completions') {
+        if (key.startsWith('api-poor')) {
+          say({ event: 'refused', provider: 'apipass' });
+          return json({ detail: 'Insufficient credits' }, 402);
+        }
+        const { model, ...body } = await request.json();
+        say({ event: 'submit', provider: 'apipass', model, input: body, key: key.slice(0, 8) });
+        return json({ choices: [{ message: { role: 'assistant', content: 'ApiPass says hello' } }] });
+      }
     }
 
     if (host === 'api.fal.ai') {

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { createRegistry, nodeIssues, sourcePorts, targetPorts, type AnyNodeDefinition, type Graph } from '@remppeg/node-sdk';
 import catalog from '../../../scripts/models/catalog.json' with { type: 'json' };
 import {
-  buildInput, defineModel, falSource, hubMappings, huggingFaceModel, pickProvider, readModel, readOutput, registry,
+  apipassModel, apipassResult, buildInput, defineModel, falSource, hubMappings, huggingFaceModel, pickProvider, readModel, readOutput, registry,
   replicateSource,
 } from '../src/index.ts';
 
@@ -102,6 +102,37 @@ test('a model goes to a provider that queues, if one has it', () => {
   const asObject = Object.fromEntries(voice!.inferenceProviderMapping.map(({ provider, ...rest }) => [provider, rest]));
   expect(pickProvider(hubMappings(asObject), 'text-to-speech')?.providerId).toBe('fal-ai/voice');
   expect(pickProvider(hubMappings(catalog.hub.at(-1)!.inferenceProviderMapping), 'text-to-image')).toBeNull();
+});
+
+const apipass = (name: string) => apipassModel(catalog.apipass.find((entry) => entry.name === name)!)!;
+
+test('an ApiPass node follows from the form of the model and its task', () => {
+  const painter = apipass('mock/painter');
+  const node = defineModel(painter);
+  expect(node.id).toBe('apipass:mock/painter');
+  expect(handles(node)).toEqual({ in: ['image_input.1', 'image_input.2', 'image_input.3'], out: ['image:image'] });
+  // The demo prompt of the form is not prefilled.
+  expect(node.defaults.prompt).toBe('');
+  const { defaults } = node;
+  expect(buildInput(painter, {}, { ...defaults, prompt: 'p' })).toEqual({ prompt: 'p', aspect_ratio: '1:1', google_search: false, $channel: 'auto' });
+  expect(handles(defineModel(apipass('mock-video'))).out).toEqual(['video:video', 'last_frame:image']);
+  // An address typed into a text box is still a file.
+  expect(apipass('mock/transcribe').fields[0]).toMatchObject({ name: 'audio_url', type: 'media', accepts: ['audio'], required: true });
+  expect(apipass('suno/generate').outputs.map((output) => output.name)).toEqual(['audio', 'task_id', 'data']);
+  expect(handles(defineModel(apipass('mock-chat')))).toEqual({ in: ['image'], out: ['text:string'] });
+  expect(apipassModel({ name: 'mock/blank', task_type: 'text-to-image' })).toBeNull();
+});
+
+test('the result of an ApiPass task is sorted by what the files are', () => {
+  expect(apipassResult('{"resultUrls":["https://x/a.mp4","https://x/last.png"]}', 'image-to-video')).toMatchObject({
+    video: ['https://x/a.mp4'], image: ['https://x/last.png'],
+  });
+  const songs = { data: [{ audio_url: 'https://x/1.mp3', source_audio_url: 'https://y/1.mp3', image_url: 'https://x/1.jpeg' }] };
+  expect(apipassResult(songs, 'text-to-music')).toMatchObject({ audio: ['https://x/1.mp3'], image: ['https://x/1.jpeg'] });
+  expect(apipassResult({ resultObject: { text: 'said' } }, 'speech-to-text').text).toBe('said');
+  expect(apipassResult({ resultUrls: ['https://x/model.zip'] }, 'image-to-3d').file).toBe('https://x/model.zip');
+  expect(apipassResult({ resultUrls: ['https://x/noext'] }, 'text-to-image').image).toEqual(['https://x/noext']);
+  expect(apipassResult({ data: { personaId: 'p1' } }, 'text-to-music').text).toBe('p1');
 });
 
 test('a node that costs money does not run without an account', () => {
