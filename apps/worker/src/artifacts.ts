@@ -61,7 +61,9 @@ export async function describeFile(options: DescribeOptions): Promise<MediaArtif
     } else {
       const at = kind === 'video' ? Math.min(1, (info.duration ?? 0) * 0.1) : 0;
       const fit = "scale='min(640,iw)':-2";
-      await run(['-ss', at.toFixed(3), '-i', path, '-frames:v', '1', '-vf', fit, '-q:v', '80', thumbPath]);
+      // No seek at all for a picture: after `-ss 0` a single JPEG frame is gone and the encoder fails.
+      const seek = at > 0 ? ['-ss', at.toFixed(3)] : [];
+      await run([...seek, '-i', path, '-frames:v', '1', '-vf', fit, '-q:v', '80', thumbPath]);
     }
     await storage.upload(thumbPath, thumbKey, 'image/webp');
   };
