@@ -64,7 +64,7 @@ main() {
   echo "Updating ${live:0:7} → ${target:0:7}: $(git log -1 --format=%s "$target")"
   git reset -q --hard "$target"
   # The old version keeps working while the new one is being built.
-  if ! docker compose build --quiet; then
+  if ! APP_REVISION="$target" docker compose build --quiet; then
     echo "The build failed, will try again"
     [[ -z $live ]] || git reset -q --hard "$live"
     exit 1
@@ -83,7 +83,7 @@ main() {
   if [[ -n $live ]]; then
     echo "Rolling back to ${live:0:7}"
     git reset -q --hard "$live"
-    docker compose build --quiet && start && echo "Running ${live:0:7} again"
+    APP_REVISION="$live" docker compose build --quiet && start && echo "Running ${live:0:7} again"
   fi
   exit 1
 }

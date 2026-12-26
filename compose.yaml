@@ -37,7 +37,11 @@ services:
 
   # ── №1 Frontend ────────────────────────────────────────────────────────────
   web:
-    build: { context: ., target: web }
+    build:
+      context: .
+      target: web
+      args:
+        APP_REVISION: ${APP_REVISION:-${GITHUB_SHA:-}}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
       interval: 10s

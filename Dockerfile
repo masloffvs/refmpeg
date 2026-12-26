@@ -58,6 +58,7 @@ CMD ["bun", "apps/worker/src/index.ts"]
 FROM deps-all AS web-build
 COPY packages packages
 COPY apps/web apps/web
+ARG APP_REVISION
 RUN bun run --filter @remppeg/web build
 
 FROM oven/bun:${BUN_VERSION}-alpine AS web

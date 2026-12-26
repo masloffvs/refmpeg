@@ -1,5 +1,7 @@
 import { EditorPage } from './editor/EditorPage.tsx';
+import { AboutPage } from './home/AboutPage.tsx';
 import { HomePage } from './home/HomePage.tsx';
+import { Workspace } from './home/Workspace.tsx';
 import { KeysPage } from './keys/KeysPage.tsx';
 import { usePath } from './lib/router.ts';
 import { Snackbar } from './ui/overlays.tsx';
@@ -11,10 +13,10 @@ export function App() {
     <>
       {projectId ? (
         <EditorPage key={projectId} projectId={projectId} />
-      ) : path === '/keys' ? (
-        <KeysPage />
       ) : (
-        <HomePage />
+        <Workspace>
+          {path === '/keys' ? <KeysPage /> : path === '/about' ? <AboutPage /> : <HomePage favorites={path === '/favorites'} />}
+        </Workspace>
       )}
       <Snackbar />
     </>
