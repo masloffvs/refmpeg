@@ -1,7 +1,9 @@
 import { createRegistry } from '@remppeg/node-sdk';
 import * as adapter from './adapter/index.ts';
 export * from './ai/index.ts';
+import { FishSpeechNode, FishTranscribeNode } from './ai/fish-audio.ts';
 import { NanoBananaNode } from './ai/nano-banana.ts';
+import { TranslateNode } from './ai/translate.ts';
 import * as audio from './audio/index.ts';
 import * as color from './color/index.ts';
 import * as composite from './composite/index.ts';
@@ -38,6 +40,9 @@ export const registry = createRegistry([
   keying.LumaMatteNode,
   keying.MaskCompositeNode,
   NanoBananaNode,
+  FishSpeechNode,
+  FishTranscribeNode,
+  TranslateNode,
   audio.AttachAudioNode,
   audio.AudioSequenceNode,
   audio.MixNode,

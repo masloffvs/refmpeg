@@ -69,6 +69,7 @@ const CHECKS: Record<ProviderId, Check | null> = {
   apipass: (key) => [
     'https://api.apipass.dev/api/v1/jobs/recordInfo?taskId=remppeg-key-check', { authorization: `Bearer ${key}` }, [400, 404, 422],
   ],
+  fishaudio: (key) => ['https://api.fish.audio/apikey/self', { authorization: `Bearer ${key}` }],
   elevenlabs: (key) => ['https://api.elevenlabs.io/v1/models', { 'xi-api-key': key }],
   other: null,
 };

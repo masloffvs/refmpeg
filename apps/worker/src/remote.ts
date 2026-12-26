@@ -6,6 +6,7 @@ import {
 import { pollApipass, sendApipass, uploadApipass } from './apipass.ts';
 import { MIME } from './artifacts.ts';
 import { probe } from './ffmpeg-runner.ts';
+import { readSample, runFishAudio } from './fishaudio.ts';
 import { pollHuggingFace, sendHuggingFace } from './huggingface.ts';
 import {
   fal, inlineFile, inlineImages, ModelError, replicate, runGemini, type Access, type Progress, type QueuedProvider, type Sent,
@@ -96,6 +97,14 @@ const SERVICES: Record<ModelCall['provider'], Service> = {
     send: sendApipass,
     poll: (call, id, access) => pollApipass(call.version!, id, access),
     // Their API has no way to stop a task.
+    cancel: async () => {},
+  },
+  fishaudio: {
+    label: 'Fish Audio',
+    // A recording goes as a part of a form; voice samples go as bytes inside the request.
+    prepare: async (call) => ('audio' in call.input ? call.input : replaceFiles(call.input, readSample)),
+    send: async (call, input, access) => ({ answer: await runFishAudio(call, input, access) }),
+    poll: async () => ({ state: 'running', percent: null }),
     cancel: async () => {},
   },
   gemini: {

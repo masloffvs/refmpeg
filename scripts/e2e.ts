@@ -637,6 +637,7 @@ async function models(p: Project, { events }: Mock, picture: File, tone: File) {
 
     await huggingFace(p, events, pic, run, accounts);
     await apipass(p, events, pic, run);
+    await speech(p, events, tone, run);
 
     await p.save(build(pic, node('f', EDIT, { prompt: `forever ${run} a` }, { 'in:image_urls.1': 'pic.image' }), node('r', FLUX, { prompt: `forever ${run} b` })));
     const { runId } = await p.start();
@@ -751,6 +752,52 @@ async function apipass(p: Project, events: Mock['events'], pic: Spec, run: strin
     check('apipass: a failed task is told in its own words', String(bad.state.no?.error).includes('content policy'), bad.state.no);
   } finally {
     await http('DELETE', `/keystore/${account}`, undefined, 204);
+  }
+}
+
+async function speech(p: Project, events: Mock['events'], tone: File, run: string) {
+  const make = async (provider: string, names: string[]) => {
+    const { id } = await http<KeyAccountDTO>('POST', '/keystore', { provider, name: `e2e ${provider} speech ${run}` }, 201);
+    for (const name of names) await http('POST', `/keystore/${id}/keys`, { key: `${name}-${crypto.randomUUID()}` }, 201);
+    return id;
+  };
+  // The key without credits is the older one, so it is asked first.
+  const fish = await make('fishaudio', ['fish-bad', 'fish-poor', 'fish-rich']);
+  const gemini = await make('gemini', ['g-good']);
+  try {
+    const keys = (await http<KeyAccountDTO[]>('GET', '/keystore')).find(({ id }) => id === fish)!.keys;
+    check('fish audio: a wrong key is told apart without paying', keys.map((key) => key.state).join() === 'invalid,ok,ok', keys);
+
+    const song = await p.upload(tone);
+    await p.save(build(
+      ['tone', 'source.audio', { asset: song.id }],
+      ['heard', 'ai.fish-transcribe', { account: fish }, { 'in:audio': 'tone.audio' }],
+      ['turned', 'ai.translate', { account: gemini, to: 'de', style: `run ${run}` }, { 'param:text': 'heard.text' }],
+      ['said', 'ai.fish-speech', { account: fish, model: 's3-pro', voice: `voice-${run}` }, { 'param:text': 'turned.text' }],
+      ['cloned', 'ai.fish-speech', { account: fish, text: `clone ${run}` }, { 'in:sample': 'tone.audio', 'param:sampleText': 'heard.text' }],
+    ));
+    const { jobs, state } = await p.run();
+    const failed = jobs.filter((job) => job.status !== 'completed').map((job) => [job.nodeId, job.error]);
+    const value = (id: string, name: string) => {
+      const artifact = state[id]?.outputs?.[name];
+      return artifact && 'value' in artifact ? artifact.value : undefined;
+    };
+    check('speech: a recording becomes text, the text is translated', value('heard', 'text') === 'words from Fish Audio' && value('turned', 'text') === 'translated: words from Fish Audio', failed);
+    check('speech: both voices come back as audio', ['said', 'cloned'].every((id) => state[id]?.outputs?.audio?.kind === 'audio'), failed);
+
+    const sent = (provider: string) => events.filter((e) => e.provider === provider && e.event === 'submit' && e.model !== undefined);
+    const heard = sent('fishaudio').find((e) => e.model === 'transcribe-2-pro');
+    check('fish audio: the recording travels as a small file, without marks', heard?.type === 'audio/mp4' && (heard.size ?? 0) > 500 && heard.input.diarize === 'false' && heard.input.tag_audio_events === 'false', heard);
+    const said = sent('fishaudio').find((e) => e.model === 's3-pro');
+    check('fish audio: the translation is what gets spoken, in the chosen voice', said?.input.text === 'translated: words from Fish Audio' && said.input.reference_id === `voice-${run}`, said);
+    const cloned = sent('fishaudio').find((e) => e.model === 's3-pro-free');
+    check('fish audio: a voice sample travels as bytes with its words', cloned?.type === 'application/msgpack' && cloned.input.flac === true && cloned.input.words === true, cloned);
+    const asked = sent('gemini').find((e) => e.input.system_instruction?.includes(run));
+    check('translate: the language and the style are asked for', asked?.input.system_instruction.includes('German') && asked.input.system_instruction.includes(`run ${run}`), asked);
+    check('money: speech moves on to a key with credits', events.some((e) => e.provider === 'fishaudio' && e.event === 'refused') && said?.key === 'fish-rich', events.filter((e) => e.provider === 'fishaudio').map((e) => [e.event, e.model, e.key]));
+  } finally {
+    await http('DELETE', `/keystore/${fish}`, undefined, 204);
+    await http('DELETE', `/keystore/${gemini}`, undefined, 204);
   }
 }
 

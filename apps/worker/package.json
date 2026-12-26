@@ -10,7 +10,8 @@
     "@remppeg/nodes": "workspace:*",
     "@remppeg/protocol": "workspace:*",
     "bullmq": "^6.9.2",
-    "drizzle-orm": "catalog:"
+    "drizzle-orm": "catalog:",
+    "msgpackr": "^2.1.4"
   },
   "devDependencies": { "@types/bun": "catalog:", "typescript": "catalog:" }
 }

@@ -289,9 +289,38 @@ Bun.serve({
       }
     }
 
+    if (host === 'api.fish.audio') {
+      if (!key || key.startsWith('fish-bad')) return json({ status: 401, message: 'Invalid token' }, 401);
+      if (path === 'apikey/self') return json({ masked_key: 'fish-***' });
+      const model = request.headers.get('model');
+      if (path === 'v1/asr') {
+        const form = await request.formData();
+        const audio = form.get('audio');
+        say({ event: 'submit', provider: 'fishaudio', model, type: audio.type, size: audio.size, input: Object.fromEntries([...form].filter(([name]) => name !== 'audio')) });
+        return json({ text: 'words from Fish Audio', duration: 1 });
+      }
+      if (path === 'v1/tts') {
+        if (key.startsWith('fish-poor') && model !== 's3-pro-free') {
+          say({ event: 'refused', provider: 'fishaudio' });
+          return json({ status: 402, message: 'API credit balance is insufficient' }, 402);
+        }
+        const type = request.headers.get('content-type');
+        const body = Buffer.from(await request.arrayBuffer());
+        // MessagePack keeps strings and bytes as they are, so both can be found without unpacking.
+        const input = type === 'application/json' ? JSON.parse(body) : { flac: body.includes('fLaC'), words: body.includes('words from Fish Audio') };
+        say({ event: 'submit', provider: 'fishaudio', model, type, key: key.slice(0, 9), size: body.length, input });
+        return new Response(Buffer.from(MEDIA['voice.mp3'], 'base64'), { headers: { 'content-type': 'audio/mpeg' } });
+      }
+    }
+
     if (host === 'generativelanguage.googleapis.com') {
       if (path === 'v1beta/models') return json({ models: [] });
-      const { model, input, response_format } = await request.json();
+      const { model, input, response_format, system_instruction } = await request.json();
+      // With instructions it is a translation, without them a picture.
+      if (system_instruction) {
+        say({ event: 'submit', provider: 'gemini', model, input: { system_instruction, text: input[0].text } });
+        return json({ steps: [{ type: 'thought' }, { type: 'model_output', content: [{ type: 'text', text: `translated: ${input[0].text}` }] }] });
+      }
       say({
         event: 'submit', provider: 'gemini', model, format: response_format,
         input: input.map((part) => (part.type === 'image' ? { type: 'image', mime: part.mime_type, size: part.data.length } : part)),

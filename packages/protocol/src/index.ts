@@ -110,6 +110,7 @@ export const PROVIDERS = {
   replicate: { label: 'Replicate', keys: 'https://replicate.com/account/api-tokens' },
   huggingface: { label: 'Hugging Face', keys: 'https://huggingface.co/settings/tokens' },
   apipass: { label: 'ApiPass', keys: 'https://apipass.dev/app/api-keys' },
+  fishaudio: { label: 'Fish Audio', keys: 'https://fish.audio/app/api-keys' },
   elevenlabs: { label: 'ElevenLabs', keys: 'https://elevenlabs.io/app/settings/api-keys' },
   other: { label: 'Другой сервис', keys: null },
 } as const satisfies Record<string, { label: string; keys: string | null }>;
