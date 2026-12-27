@@ -1,6 +1,6 @@
 /**
- * The sound library as one encrypted file, so that it can lie in a public repository. Every sound
- * is sealed with AES-256-GCM by a key that scrypt makes of the password.
+ * A library (of sounds, of transition clips) as one encrypted file, so that it can lie in a public
+ * repository. Every file of it is sealed with AES-256-GCM by a key that scrypt makes of the password.
  *
  * Layout: the magic line, four bytes with the length of the header, the header as JSON, the sounds.
  */
@@ -42,8 +42,12 @@ function sealEntry(key: Buffer, id: string, data: Buffer) {
   return { body, iv: iv.toString('base64url'), tag: cipher.getAuthTag().toString('base64url') };
 }
 
-export async function writePack(sounds: ReadonlyMap<string, Buffer>, password: string): Promise<Buffer> {
-  const salt = randomBytes(16).toString('base64url');
+/** Packs with the same salt and password have the same key: one password entry opens them all. */
+export async function writePack(
+  sounds: ReadonlyMap<string, Buffer>,
+  password: string,
+  salt = randomBytes(16).toString('base64url'),
+): Promise<Buffer> {
   const key = await deriveKey(password, salt);
   const bodies: Buffer[] = [];
   let offset = 0;

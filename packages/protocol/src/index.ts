@@ -234,10 +234,11 @@ export type ProjectEvent =
   | { type: 'asset'; projectId: string; asset: AssetDTO }
   | { type: 'run'; projectId: string; runId: string; status: RunStatus };
 
-/** The sound library: whether the build has one, and whether its password was entered. */
+/** The libraries of sounds and transitions: whether the build has them, and whether their password was entered. */
 export interface LicenseDTO {
   present: boolean;
   activated: boolean;
   sounds: number;
+  transitions: number;
 }
 export const activateLicenseSchema = z.object({ password: z.string().min(1).max(200) });

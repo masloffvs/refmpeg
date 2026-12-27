@@ -86,6 +86,8 @@ export interface ProcessingContext {
   ml(task: MlTask): Promise<Record<string, string>>;
   /** Local path of a sound of the library, which has to have been activated with its password. */
   librarySound(id: string): Promise<string>;
+  /** The same for a clip of the transition library. */
+  libraryClip(id: string): Promise<string>;
   /** Contents of a text file, such as one a model wrote. */
   readText(path: string): Promise<string>;
   /** Saves a file the model returned, an https or a data URL, and returns its path. */

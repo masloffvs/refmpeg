@@ -6,7 +6,7 @@ import { FFmpegCommand } from '@remppeg/node-sdk/ffmpeg';
 import { OUTPUT_TYPE, registry } from '@remppeg/nodes';
 import {
   advanceRun, createInvocation, db, execute, executeInline, findCached, jobs, loadModels, mediaAssets,
-  openLibrarySound, publishJob, saveCached, settleJob, storage, type JobRow,
+  openLibraryClip, openLibrarySound, publishJob, saveCached, settleJob, storage, type JobRow,
 } from '@remppeg/infra';
 import { and, eq, inArray } from 'drizzle-orm';
 import { describeFile } from './artifacts.ts';
@@ -122,6 +122,11 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
         librarySound: async (id) => {
           const path = tempFile('.mp3');
           await openLibrarySound(id, path);
+          return path;
+        },
+        libraryClip: async (id) => {
+          const path = tempFile('.mp4');
+          await openLibraryClip(id, path);
           return path;
         },
         ffprobe: (path) => probe(path, { signal }),

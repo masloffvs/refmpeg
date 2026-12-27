@@ -191,6 +191,7 @@ describe('ffmpeg builder', () => {
       ml: async () => ({}),
       readText: async () => '',
       librarySound: async () => '',
+      libraryClip: async () => '',
       reportProgress: () => {},
       },
     });

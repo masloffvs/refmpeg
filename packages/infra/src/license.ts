@@ -1,5 +1,5 @@
 /**
- * Opening the sound library. The password is never kept: only the key made of it, in the keystore
+ * Opening the libraries of sounds and transitions. The password is never kept: only the key made of it, in the keystore
  * volume, which the api writes and the workers read.
  */
 import { NodeError } from '@remppeg/node-sdk';
@@ -8,20 +8,23 @@ import { join, resolve } from 'node:path';
 import { env } from './env.ts';
 import { deriveKey, openEntry, readPack } from './sound-pack.ts';
 
-/** The pack that comes with the build, and one put into the keystore volume to take its place. */
-const BUILT_IN = resolve(import.meta.dir, '../../nodes/sfx.pack');
 const keyFile = () => join(env.KEYSTORE_DIR, 'sfx.key');
+const LIBRARIES = { sounds: 'sfx.pack', transitions: 'transitions.pack' } as const;
+type Library = keyof typeof LIBRARIES;
 
-async function currentPack() {
-  for (const path of [join(env.KEYSTORE_DIR, 'sfx.pack'), BUILT_IN]) {
+/** The pack that comes with the build, or one put into the keystore volume to take its place. */
+async function currentPack(library: Library) {
+  const name = LIBRARIES[library];
+  for (const path of [join(env.KEYSTORE_DIR, name), resolve(import.meta.dir, '../../nodes', name)]) {
     const bytes = await readFile(path).catch(() => null);
     if (bytes) return readPack(bytes);
   }
   return null;
 }
+type Pack = NonNullable<Awaited<ReturnType<typeof currentPack>>>;
 
-/** The stored key, if it opens the pack there is now. */
-async function storedKey(pack: NonNullable<Awaited<ReturnType<typeof currentPack>>>) {
+/** The stored key, if it opens this pack. */
+async function storedKey(pack: Pack) {
   const text = await readFile(keyFile(), 'utf8').catch(() => null);
   if (!text) return null;
   const key = Buffer.from(text, 'base64url');
@@ -29,11 +32,14 @@ async function storedKey(pack: NonNullable<Awaited<ReturnType<typeof currentPack
 }
 
 export async function licenseStatus() {
-  const pack = await currentPack();
+  const [sounds, transitions] = await Promise.all([currentPack('sounds'), currentPack('transitions')]);
+  const packs = [sounds, transitions].filter((pack) => !!pack);
+  const open = await Promise.all(packs.map(storedKey));
   return {
-    present: !!pack,
-    activated: !!pack && !!(await storedKey(pack)),
-    sounds: pack?.header.files.length ?? 0,
+    present: packs.length > 0,
+    activated: packs.length > 0 && open.every(Boolean),
+    sounds: sounds?.header.files.length ?? 0,
+    transitions: transitions?.header.files.length ?? 0,
   };
 }
 
@@ -42,7 +48,8 @@ let queue: Promise<unknown> = Promise.resolve();
 /** False for a wrong password. Attempts go one by one, so that guessing stays slow and small. */
 export function activateLicense(password: string): Promise<boolean> {
   const attempt = queue.then(async () => {
-    const pack = await currentPack();
+    // The packs are sealed with one salt, so the key of the first opens the others too.
+    const pack = (await currentPack('sounds')) ?? (await currentPack('transitions'));
     if (!pack) return false;
     const key = await deriveKey(password, pack.header.salt);
     if (!openEntry(pack.bodies, pack.header.check, key)) {
@@ -59,13 +66,17 @@ export function activateLicense(password: string): Promise<boolean> {
 
 export const deactivateLicense = () => rm(keyFile(), { force: true });
 
-/** Writes a sound of the library to `path`, for the job that uses it. */
-export async function openLibrarySound(id: string, path: string): Promise<void> {
-  const pack = await currentPack();
-  const key = pack && (await storedKey(pack));
-  if (!pack || !key) throw new NodeError('Библиотека звуков не активирована: введите пароль на странице «Лицензия»');
+/** Writes a file of a library to `path`, for the job that uses it. */
+async function openFile(library: Library, id: string, path: string): Promise<void> {
+  const pack = await currentPack(library);
+  if (!pack) throw new NodeError('В этой сборке нет такой библиотеки');
+  const key = await storedKey(pack);
+  if (!key) throw new NodeError('Библиотека не активирована: введите пароль на странице «Лицензия»');
   const entry = pack.header.files.find((file) => file.id === id);
-  const sound = entry && openEntry(pack.bodies, entry, key);
-  if (!sound) throw new NodeError('Этого звука нет в архиве библиотеки');
-  await writeFile(path, sound, { mode: 0o600 });
+  const data = entry && openEntry(pack.bodies, entry, key);
+  if (!data) throw new NodeError('Этого файла нет в архиве библиотеки');
+  await writeFile(path, data, { mode: 0o600 });
 }
+
+export const openLibrarySound = (id: string, path: string) => openFile('sounds', id, path);
+export const openLibraryClip = (id: string, path: string) => openFile('transitions', id, path);

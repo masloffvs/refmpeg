@@ -5,9 +5,9 @@
  */
 import { join, resolve } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
-import { writePack } from '../packages/infra/src/sound-pack.ts';
+import { readPack, writePack } from '../packages/infra/src/sound-pack.ts';
 import { targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
-import { defineModel, registry, SOUNDS, type ModelManifest } from '../packages/nodes/src/index.ts';
+import { CLIPS, defineModel, registry, SOUNDS, type ModelManifest } from '../packages/nodes/src/index.ts';
 import type {
   AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, RunResultDTO,
   SystemDTO,
@@ -513,8 +513,16 @@ async function ownSounds(p: Project) {
   const sounds = new Map<string, Buffer>();
   for (const { id } of SOUNDS) sounds.set(id, Buffer.from(await (id === 'hit-1' ? click : rise).arrayBuffer()));
   const password = `e2e ${crypto.randomUUID()}`;
-  const put = Bun.spawn(['docker', 'compose', 'exec', '-T', 'api', 'sh', '-c', 'cat > /keystore/sfx.pack'], { stdin: await writePack(sounds, password), stderr: 'pipe' });
-  if (await put.exited) throw new Error(await new Response(put.stderr).text());
+  // A flash of white on black stands for every transition clip.
+  const flash = await fixture('flash.mp4', '-f lavfi -i "color=black:s=320x180:r=24:d=2.1" -vf "drawbox=w=iw:h=ih:c=white:t=fill:enable=\'between(t,0.3,0.6)\'" -c:v libx264 -pix_fmt yuv420p');
+  const clips = new Map<string, Buffer>();
+  for (const { id } of CLIPS) clips.set(id, Buffer.from(await flash.arrayBuffer()));
+  const sealed = await writePack(sounds, password);
+  const packs = { 'sfx.pack': sealed, 'transitions.pack': await writePack(clips, password, readPack(sealed).header.salt) };
+  for (const [name, pack] of Object.entries(packs)) {
+    const put = Bun.spawn(['docker', 'compose', 'exec', '-T', 'api', 'sh', '-c', `cat > /keystore/${name}`], { stdin: pack, stderr: 'pipe' });
+    if (await put.exited) throw new Error(await new Response(put.stderr).text());
+  }
 
   await http('DELETE', '/license', undefined, 200);
   await http('POST', '/license', { password: `${password}!` }, 403);
@@ -523,10 +531,10 @@ async function ownSounds(p: Project) {
   const locked = await p.run();
   check('license: the library is closed without its password', /не активирована/.test(locked.state.library?.error ?? ''), locked.state.library);
   const opened = await http<LicenseDTO>('POST', '/license', { password }, 200);
-  check('license: its password opens it', opened.activated && opened.sounds === SOUNDS.length, opened);
+  check('license: its password opens it', opened.activated && opened.sounds === SOUNDS.length && opened.transitions === CLIPS.length, opened);
   return async () => {
     await http('DELETE', '/license', undefined, 200);
-    await Bun.$`docker compose exec -T api rm -f /keystore/sfx.pack`.quiet();
+    await Bun.$`docker compose exec -T api rm -f /keystore/sfx.pack /keystore/transitions.pack`.quiet();
   };
 }
 
@@ -580,6 +588,9 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['white', 'source.color', { color: `#FFFFF${mark.slice(-1)}`, width: 320, height: 240 }],
     ['wall', 'adapter.image-to-video', { duration: 3 }, { 'in:image': 'white.image' }],
     ['wild', 'video.handheld', { style: 'running', amount: 300, rotation: 200 }, { 'in:video': 'wall.video' }],
+    ['burn', 'video.fx-transition', { style: 'burn-07' }, { 'in:a': 'scarlet.video', 'in:b': 'scarlet.video' }],
+    ['leaked', 'video.fx-transition', { style: 'leak-1', sfx: 'hit-1' }, { 'in:a': 'scarlet.video', 'in:b': 'wall.video' }],
+    ['bounce', 'video.fx-transition', { style: 'bounce-up-left' }, { 'in:a': 'scarlet.video', 'in:b': 'wall.video' }],
     ['blur', 'color.blur', { radius: 4 }, src],
     ['glass', 'optics.lens', { base: 'vintage', grain: 0 }],
     ['red', 'source.color', { color: `#D0201${mark.slice(-1)}`, width: 320, height: 240 }],
@@ -698,6 +709,19 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     for (const at of [0, 1.3, 2.6]) for (const [x, y] of [[1, 1], [318, 1], [1, 238], [318, 238]] as const) corners.push(await pixel(wild, x, y, at));
     check('nodes: a shaking camera never shows past the frame', corners.every((c) => looks(c, [255, 255, 255])), corners);
   } else check('nodes: a shaking camera never shows past the frame', false, 'no video');
+  length('burn', 4);
+  length('leaked', 5);
+  length('bounce', 5);
+  const burn = media(state.burn?.outputs)?.url;
+  if (burn) {
+    const [early, cut] = [await pixel(burn, 160, 120, 1), await pixel(burn, 160, 120, 2)];
+    check('transition: a burn flashes over the cut and nowhere else', looks(early, [208, 32, 16]) && looks(cut, [255, 255, 255]), [early, cut]);
+  } else check('transition: a burn flashes over the cut and nowhere else', false, 'no video');
+  const bounce = media(state.bounce?.outputs)?.url;
+  if (bounce) {
+    const [early, late] = [await pixel(bounce, 160, 120, 1), await pixel(bounce, 160, 120, 3)];
+    check('transition: a bounce goes from one clip to the other', looks(early, [208, 32, 16]) && looks(late, [255, 255, 255]), [early, late]);
+  } else check('transition: a bounce goes from one clip to the other', false, 'no video');
   length('optic', 2);
   length('action', 4);
   size('action', 640, 360);

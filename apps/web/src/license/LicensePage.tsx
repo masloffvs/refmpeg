@@ -29,11 +29,16 @@ export function LicensePage() {
       .then((now) => {
         setPassword('');
         setLicense(now);
-        notify('Звуки подключены');
+        notify('Библиотека подключена');
       }, reportError)
       .finally(() => setBusy(false));
   };
-  const count = license ? plural(license.sounds, 'звук', 'звука', 'звуков') : '';
+  const count = license
+    ? [
+        license.sounds && plural(license.sounds, 'звук', 'звука', 'звуков'),
+        license.transitions && plural(license.transitions, 'переход', 'перехода', 'переходов'),
+      ].filter(Boolean).join(' · ')
+    : '';
 
   return (
     <main className="mx-auto h-full max-w-4xl overflow-y-auto px-6 py-10">
@@ -43,12 +48,12 @@ export function LicensePage() {
         <h1 className="grow text-headline">Лицензия</h1>
       </header>
       <p className="max-w-2xl pb-8 text-on-surface-variant">
-        Библиотека звуков лежит в редакторе зашифрованной. Пароль открывает её для нод Sound Library и Transition на этом
-        сервере. Сам пароль нигде не сохраняется.
+        Звуки и клипы переходов лежат в редакторе зашифрованными. Пароль открывает их для нод Sound Library,
+        Transition и FX Transition на этом сервере. Сам пароль нигде не сохраняется.
       </p>
       {failure && <EmptyState icon="material-symbols:cloud-off-outline-rounded" title="Не удалось узнать статус" text={failure} />}
       {license && !license.present && (
-        <EmptyState icon="material-symbols:inventory-2-outline-rounded" title="Архива звуков нет" text="В этой сборке нет файла библиотеки." />
+        <EmptyState icon="material-symbols:inventory-2-outline-rounded" title="Архива нет" text="В этой сборке нет файлов библиотеки." />
       )}
       {license?.present && (
         <section className="rounded-3xl bg-surface-container-low p-4">

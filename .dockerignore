@@ -11,3 +11,4 @@ scripts
 **/.keystore
 packages/nodes/sfx
 ml
+packages/nodes/transitions

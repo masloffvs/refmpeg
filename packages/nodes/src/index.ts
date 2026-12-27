@@ -10,11 +10,13 @@ export { SOCIAL_FORMATS } from './value/social.ts';
 export * from './remotion/index.ts';
 export * from './project/index.ts';
 export * from './sfx/library.ts';
+export * from './transitions/library.ts';
 import { GeminiSpeechNode } from './ai/gemini-speech.ts';
 import { FishSpeechNode, FishTranscribeNode } from './ai/fish-audio.ts';
 import { NanoBananaNode } from './ai/nano-banana.ts';
 import { TranslateNode } from './ai/translate.ts';
 import * as effects from './audio/effects.ts';
+import { FxTransitionNode } from './transitions/index.ts';
 import * as spatial from './audio/spatial.ts';
 import * as sfx from './sfx/index.ts';
 import * as audio from './audio/index.ts';
@@ -56,6 +58,7 @@ export const registry = createRegistry([
   TrimNode,
   ConcatNode,
   CrossfadeNode,
+  FxTransitionNode,
   sfx.SoundLibraryNode,
   spatial.DryVoiceNode,
   spatial.StereoPositionNode,
