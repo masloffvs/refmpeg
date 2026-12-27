@@ -8,6 +8,7 @@ export { fillTemplate, trimText } from './text/index.ts';
 export { describeCountry } from './value/country.ts';
 export { SOCIAL_FORMATS } from './value/social.ts';
 export * from './remotion/index.ts';
+export * from './project/index.ts';
 import { GeminiSpeechNode } from './ai/gemini-speech.ts';
 import { FishSpeechNode, FishTranscribeNode } from './ai/fish-audio.ts';
 import { NanoBananaNode } from './ai/nano-banana.ts';
@@ -21,6 +22,7 @@ import * as composite from './composite/index.ts';
 import * as keying from './composite/keying.ts';
 import * as logic from './logic/index.ts';
 import * as optics from './optics/index.ts';
+import { InputRequestNode, OutputResponseNode } from './project/nodes.ts';
 import { ConcatNode } from './editing/concat.ts';
 import { CrossfadeNode } from './editing/crossfade.ts';
 import { FadeNode } from './editing/fade.ts';
@@ -42,6 +44,8 @@ import * as vision from './vision/index.ts';
 
 /** The single list of built-in nodes. Adding a node here is all the UI and workers need. */
 export const registry = createRegistry([
+  InputRequestNode,
+  OutputResponseNode,
   source.VideoSourceNode,
   source.AudioSourceNode,
   source.ImageSourceNode,

@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import type { MediaFile, MediaKind, ScalarKind } from './media.ts';
+import { portKindSchema, type MediaFile, type MediaKind, type ScalarKind } from './media.ts';
+
+/** A port that the user names: what a project takes or gives back. */
+export const fieldSchema = z.object({
+  name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,31}$/, 'Имя поля: латиница, цифры и _, начинается не с цифры'),
+  kind: portKindSchema,
+});
+export type Field = z.infer<typeof fieldSchema>;
+export const MAX_FIELDS = 12;
 
 export interface SelectOption<V extends string = string> {
   readonly value: V;
@@ -26,6 +34,7 @@ export type ParamControl =
   | { type: 'color'; sampleFrom?: string }
   | { type: 'timecode'; min: number; max: number | undefined }
   | { type: 'asset'; accept: MediaKind }
+  | { type: 'fields' }
   /** `provider` is a name, or `{ from }`: the parameter of the node that names it. */
   | { type: 'account'; provider: string | { from: string } };
 
@@ -193,6 +202,21 @@ export const Param = {
       default: null,
       connectable: null,
       control: { type: 'account', provider: o.provider },
+    };
+  },
+
+  /** A list of named ports, written by the user. */
+  fields(o: { label: string; description?: string }): ParamDef<Field[]> {
+    return {
+      schema: z
+        .array(fieldSchema)
+        .max(MAX_FIELDS, `Не больше ${MAX_FIELDS} полей`)
+        .refine((fields) => new Set(fields.map((field) => field.name)).size === fields.length, 'Имена полей повторяются'),
+      label: o.label,
+      description: o.description,
+      default: [],
+      connectable: null,
+      control: { type: 'fields' },
     };
   },
 

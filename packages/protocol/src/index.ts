@@ -193,6 +193,23 @@ export const startRunSchema = z.object({
   force: z.boolean().default(false),
 });
 export const MAX_UPLOAD_BYTES = 5 * 1024 ** 3;
+/** A call over HTTP with its files: they pass through the memory of the API. */
+export const MAX_CALL_BYTES = 512 * 1024 ** 2;
+
+/* ── Calling a project ───────────────────────────────────────────────────── */
+
+export type CallValueDTO =
+  | { kind: 'number' | 'string'; value: number | string }
+  | { kind: 'video' | 'audio' | 'image'; url: string; mimeType: string; info: unknown };
+
+export interface CallResultDTO {
+  /** Null when everything was in the cache and there was nothing to run. */
+  runId: string | null;
+  statusUrl: string | null;
+  status: 'running' | 'completed' | 'error' | 'canceled';
+  outputs?: Record<string, CallValueDTO>;
+  error?: string;
+}
 export const createAssetSchema = z.object({
   name: z.string().trim().min(1).max(255),
   size: z.number().int().positive('Файл пустой').max(MAX_UPLOAD_BYTES, 'Файл больше 5 ГБ'),

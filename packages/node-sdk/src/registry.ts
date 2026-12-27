@@ -5,6 +5,8 @@ export interface NodeRegistry {
   /** Built-in nodes first, then the added models. */
   readonly all: readonly AnyNodeDefinition[];
   get(type: string): AnyNodeDefinition | undefined;
+  /** The definition of one node: the same as `get`, unless its params decide its ports. */
+  of(node: { type: string; params?: Readonly<Record<string, unknown>> }): AnyNodeDefinition | undefined;
   /** Adds a model from a catalogue, or replaces it with a newer description. */
   add(definition: AnyNodeDefinition): void;
   /** Adapter nodes that turn `from` into `to`, best offered when a connection is refused. */
@@ -22,6 +24,10 @@ export function createRegistry(definitions: readonly AnyNodeDefinition[]): NodeR
       return [...byId.values()];
     },
     get: (type) => byId.get(type),
+    of: ({ type, params }) => {
+      const base = byId.get(type);
+      return base?.shape && params ? base.shape(params) : base;
+    },
     add: (definition) => void byId.set(definition.id, definition),
     adapters: (from, to) =>
       definitions.filter(

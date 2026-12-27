@@ -1,14 +1,16 @@
 import { isMediaKind } from '@remppeg/node-sdk';
+import { INPUT_TYPE, OUTPUT_TYPE } from '@remppeg/nodes';
 import { api } from '../lib/api.ts';
 import { describeMedia } from '../lib/format.ts';
 import { selectOnly, setParam, useDefinition, useEditor } from '../store/editor.ts';
 import { run } from '../store/session.ts';
 import { openRemotion } from '../store/ui.ts';
 import { Button, Icon, IconButton } from '../ui/controls.tsx';
+import { CallHelp } from './CallHelp.tsx';
 import { ParamControl } from './ParamControl.tsx';
 import { Player, type MediaDTO } from './Preview.tsx';
 
-export function Inspector({ projectName }: { projectName: string }) {
+export function Inspector({ projectId, projectName }: { projectId: string; projectName: string }) {
   const node = useEditor((state) => {
     const selected = state.nodes.filter((candidate) => candidate.selected);
     return selected.length === 1 ? selected[0]! : null;
@@ -19,7 +21,7 @@ export function Inspector({ projectName }: { projectName: string }) {
   const linked = useEditor((s) =>
     s.edges.filter((edge) => edge.target === id).map((edge) => edge.targetHandle).join('|'),
   ).split('|');
-  const definition = useDefinition(node?.data.type);
+  const definition = useDefinition(node?.data.type, node?.data.params);
   if (!node || !definition) return null;
 
   // The database keeps outputs in an order of its own.
@@ -100,6 +102,7 @@ export function Inspector({ projectName }: { projectName: string }) {
           />
         ))}
         {params.length === 0 && <p className="text-on-surface-variant">У этой ноды нет настроек.</p>}
+        {(node.data.type === INPUT_TYPE || node.data.type === OUTPUT_TYPE) && <CallHelp projectId={projectId} />}
       </div>
       {worker && (
         <footer className="flex gap-2 px-5 pt-3 pb-5">

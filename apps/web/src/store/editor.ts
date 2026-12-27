@@ -1,14 +1,18 @@
 import {
   checkConnection, nodeIssues, sourcePorts, targetPorts, withDescendants,
-  type AnyNodeDefinition, type Graph, type GraphNode, type PortKind,
+  type AnyNodeDefinition, type Folder, type Graph, type GraphNode, type PortKind,
 } from '@remppeg/node-sdk';
-import { defineStored, registry, type StoredManifest } from '@remppeg/nodes';
+import {
+  CALL_PREFIX, callableDefinition, calledId, defineStored, fieldsOf, OUTPUT_TYPE, ownerOf, registry, testParam,
+  type Callable, type StoredManifest,
+} from '@remppeg/nodes';
 import {
   isRegression, isTerminal,
   type AssetDTO, type JobDTO, type KeyAccountDTO, type NodeStateDTO, type NodeStates, type OutputsDTO,
 } from '@remppeg/protocol';
 import type { Edge, EdgeChangeset, Node, NodeChangeset, XYPosition } from '@xyflow/react';
 import { create } from 'zustand';
+import { grouped, hiddenNodes, realEnd, without, type Size } from '../lib/folders.ts';
 
 export type FlowNode = Node<{ type: string; params: Record<string, unknown> }, 'card'>;
 export type FlowEdge = Edge<{ kind: PortKind }, 'port'>;
@@ -20,9 +24,12 @@ export interface Link {
   targetHandle: string;
 }
 
-interface Snapshot {
+interface Drawing {
   nodes: FlowNode[];
   edges: FlowEdge[];
+}
+interface Snapshot extends Drawing {
+  folders: Folder[];
 }
 
 interface EditorState extends Snapshot {
@@ -36,6 +43,8 @@ interface EditorState extends Snapshot {
   definitions: readonly AnyNodeDefinition[];
   /** Budgets that can pay for a model. */
   accounts: KeyAccountDTO[];
+  /** How big the cards of collapsed folders turned out. */
+  folderSizes: Record<string, Size>;
   past: Snapshot[];
   future: Snapshot[];
 }
@@ -43,6 +52,8 @@ interface EditorState extends Snapshot {
 export const useEditor = create<EditorState>(() => ({
   nodes: [],
   edges: [],
+  folders: [],
+  folderSizes: {},
   issues: {},
   states: {},
   previews: {},
@@ -57,7 +68,31 @@ export const useEditor = create<EditorState>(() => ({
 const { getState: get, setState: set } = useEditor;
 
 /** Follows the registry, which grows while the editor is open. */
-export const useDefinition = (type: string | undefined) => useEditor(() => registry.get(type ?? ''));
+export const useDefinition = (type: string | undefined, params?: Record<string, unknown>) =>
+  useEditor(() => (type ? registry.of({ type, ...(params ? { params } : {}) }) : undefined));
+
+export const definitionOf = (node: FlowNode | undefined) =>
+  node && registry.of({ type: node.data.type, params: node.data.params });
+
+/** The projects that may be called from the open one; the registry also knows the others. */
+let offered = new Set<string>();
+const catalog = () => registry.all.filter((definition) => !definition.id.startsWith(CALL_PREFIX) || offered.has(definition.id));
+
+export function learnCallables(callables: readonly Callable[], current: string, used: readonly string[]): void {
+  for (const callable of callables) registry.add(callableDefinition(callable));
+  const known = new Set(callables.map((callable) => `${CALL_PREFIX}${callable.projectId}`));
+  for (const type of used) {
+    const projectId = calledId(type);
+    // Kept as a node without ports: a type nobody knows would be dropped from the graph.
+    if (projectId && !known.has(type)) registry.add(callableDefinition({ projectId, name: 'Проект удалён', inputs: [], outputs: [] }));
+  }
+  offered = new Set(
+    callables
+      .filter((callable) => callable.projectId !== current && callable.outputs.length > 0)
+      .map((callable) => `${CALL_PREFIX}${callable.projectId}`),
+  );
+  set({ definitions: catalog() });
+}
 
 export function learnModels(manifests: readonly StoredManifest[]): void {
   for (const manifest of manifests) {
@@ -67,13 +102,37 @@ export function learnModels(manifests: readonly StoredManifest[]): void {
       console.warn(`${manifest.type} cannot be a node`, error);
     }
   }
-  set({ definitions: registry.all });
+  set({ definitions: catalog() });
+}
+
+const linked = new WeakMap<FlowEdge[], Map<string, string>>();
+/**
+ * The linked handles of every node, joined. Worked out once per set of edges: every card asks on
+ * every change of the store, and each of them going through all the edges made dragging lag.
+ */
+export function linksOf(edges: FlowEdge[]): Map<string, string> {
+  let found = linked.get(edges);
+  if (found) return found;
+  const lists = new Map<string, string[]>();
+  const add = (node: string, handle: string) => {
+    const list = lists.get(node);
+    if (list) list.push(handle);
+    else lists.set(node, [handle]);
+  };
+  for (const edge of edges) {
+    add(edge.source, edge.sourceHandle!);
+    add(edge.target, edge.targetHandle!);
+  }
+  found = new Map([...lists].map(([node, handles]) => [node, handles.join('|')]));
+  linked.set(edges, found);
+  return found;
 }
 
 /* ── Graph ⇄ canvas ──────────────────────────────────────────────────────── */
 
-export const toGraph = ({ nodes, edges }: Snapshot): Graph => ({
+export const toGraph = ({ nodes, edges, folders }: Drawing & { folders?: Folder[] }): Graph => ({
   version: 1,
+  ...(folders?.length ? { folders } : {}),
   nodes: nodes.map((node) => ({
     id: node.id,
     type: node.data.type,
@@ -106,11 +165,11 @@ function toFlowEdge(link: Link, kind: PortKind): FlowEdge {
   };
 }
 
-const outputKind = (type: string | undefined, handle: string): PortKind =>
-  sourcePorts(registry.get(type ?? '')!).find((port) => port.handle === handle)?.kind ?? 'video';
+const outputKind = (node: GraphNode, handle: string): PortKind =>
+  sourcePorts(registry.of(node)!).find((port) => port.handle === handle)?.kind ?? 'video';
 
 /** Issues depend on structure and params, never on positions, so dragging skips this. */
-function withIssues(snapshot: Snapshot): Snapshot & Pick<EditorState, 'issues'> {
+function withIssues<T extends Drawing>(snapshot: T): T & Pick<EditorState, 'issues'> {
   const graph = toGraph(snapshot);
   const issues: Record<string, string[]> = {};
   for (const node of graph.nodes) {
@@ -121,14 +180,16 @@ function withIssues(snapshot: Snapshot): Snapshot & Pick<EditorState, 'issues'> 
 }
 
 export function loadGraph(graph: Graph, assets: AssetDTO[], states: NodeStates): void {
-  const types = new Map(graph.nodes.map((node) => [node.id, node.type]));
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
   const nodes = graph.nodes.filter((node) => registry.get(node.type)).map(toFlowNode);
   const known = new Set(nodes.map((node) => node.id));
   const edges = graph.edges
     .filter((edge) => known.has(edge.source) && known.has(edge.target))
-    .map((edge) => toFlowEdge(edge, outputKind(types.get(edge.source), edge.sourceHandle)));
+    .map((edge) => toFlowEdge(edge, outputKind(byId.get(edge.source)!, edge.sourceHandle)));
+  const folders = without(graph.folders ?? [], (graph.folders ?? []).flatMap((folder) => folder.nodes.filter((id) => !known.has(id))));
   set({
-    ...withIssues({ nodes, edges }),
+    ...withIssues({ nodes, edges, folders }),
+    folderSizes: {},
     assets: Object.fromEntries(assets.map((asset) => [asset.id, asset])),
     states: {},
     previews: {},
@@ -151,8 +212,8 @@ export function remember(key = ''): void {
   lastKey = key;
   lastTime = now;
   if (repeated) return;
-  const { nodes, edges, past } = get();
-  set({ past: [...past.slice(-99), { nodes, edges }], future: [] });
+  const { nodes, edges, folders, past } = get();
+  set({ past: [...past.slice(-99), { nodes, edges, folders }], future: [] });
 }
 
 function travel(from: 'past' | 'future', to: 'past' | 'future'): void {
@@ -161,9 +222,9 @@ function travel(from: 'past' | 'future', to: 'past' | 'future'): void {
   if (!target) return;
   lastKey = '';
   set({
-    ...withIssues({ nodes: target.nodes, edges: target.edges }),
+    ...withIssues(target),
     [from]: state[from].slice(0, -1),
-    [to]: [...state[to], { nodes: state.nodes, edges: state.edges }],
+    [to]: [...state[to], { nodes: state.nodes, edges: state.edges, folders: state.folders }],
   });
 }
 export const undo = () => travel('past', 'future');
@@ -184,9 +245,107 @@ function invalidate(ids: string[]): void {
 }
 
 export function changeNodes(changes: NodeChangeset<FlowNode>): void {
-  const { nodes, edges } = get();
+  const { nodes, edges, folders } = get();
   const next = changes.applyTo(nodes);
-  set(next.length === nodes.length ? { nodes: next } : withIssues({ nodes: next, edges }));
+  if (next.length === nodes.length) return set({ nodes: next });
+  const left = new Set(next.map((node) => node.id));
+  set({
+    ...withIssues({ nodes: next, edges }),
+    folders: without(folders, nodes.filter((node) => !left.has(node.id)).map((node) => node.id)),
+  });
+}
+
+/* ── Folders ─────────────────────────────────────────────────────────────── */
+
+const editFolder = (id: string, change: (folder: Folder) => Folder) =>
+  set({ folders: get().folders.map((folder) => (folder.id === id ? change(folder) : folder)) });
+
+const deselect = (ids: readonly string[]) => {
+  const chosen = new Set(ids);
+  set({ nodes: get().nodes.map((node) => (node.selected && chosen.has(node.id) ? { ...node, selected: false } : node)) });
+};
+
+export function selectedNodes(): string[] {
+  return get().nodes.filter((node) => node.selected).map((node) => node.id);
+}
+
+export function groupNodes(ids: string[]): void {
+  if (ids.length === 0) return;
+  remember();
+  const { folders } = get();
+  const taken = new Set(folders.map((folder) => folder.name));
+  let number = 1;
+  while (taken.has(`Папка ${number}`)) number += 1;
+  set({ folders: grouped(folders, newId(), `Папка ${number}`, ids) });
+}
+
+export function addToFolder(id: string, ids: string[]): void {
+  const folder = get().folders.find((candidate) => candidate.id === id);
+  if (!folder || ids.length === 0) return;
+  remember();
+  const nodes = [...new Set([...folder.nodes, ...ids])];
+  set({ folders: without(get().folders, ids.filter((node) => !folder.nodes.includes(node))) });
+  editFolder(id, (current) => ({ ...current, nodes }));
+  if (folder.collapsed) deselect(ids);
+}
+
+export function takeOut(ids: string[]): void {
+  remember();
+  set({ folders: without(get().folders, ids) });
+}
+
+/** Opens up every folder that has a selected node. */
+export function ungroupSelected(): void {
+  const chosen = new Set(selectedNodes());
+  const { folders } = get();
+  const left = folders.filter((folder) => !folder.nodes.some((node) => chosen.has(node)));
+  if (left.length === folders.length) return;
+  remember();
+  set({ folders: left });
+}
+
+export function ungroup(id: string): void {
+  remember();
+  set({ folders: get().folders.filter((folder) => folder.id !== id) });
+}
+
+export function renameFolder(id: string, name: string): void {
+  const next = name.trim().slice(0, 80);
+  if (!next || get().folders.find((folder) => folder.id === id)?.name === next) return;
+  remember();
+  editFolder(id, (folder) => ({ ...folder, name: next }));
+}
+
+export function toggleFolder(id: string): void {
+  const folder = get().folders.find((candidate) => candidate.id === id);
+  if (!folder) return;
+  remember();
+  editFolder(id, (current) => ({ ...current, collapsed: !current.collapsed }));
+  // What is out of sight must not be deleted or copied by a key press.
+  if (!folder.collapsed) deselect(folder.nodes);
+}
+
+export function moveNodes(ids: readonly string[], delta: XYPosition): void {
+  const moved = new Set(ids);
+  set({
+    nodes: get().nodes.map((node) =>
+      moved.has(node.id)
+        ? { ...node, position: { x: node.position.x + delta.x, y: node.position.y + delta.y } }
+        : node,
+    ),
+  });
+}
+
+export function sizeFolder(id: string, size: Size): void {
+  const known = get().folderSizes[id];
+  if (known?.width === size.width && known.height === size.height) return;
+  set({ folderSizes: { ...get().folderSizes, [id]: size } });
+}
+
+export function selectAll(): void {
+  const { nodes, folders } = get();
+  const hidden = hiddenNodes(folders);
+  set({ nodes: nodes.map((node) => ({ ...node, selected: !hidden.has(node.id) })) });
 }
 
 export function changeEdges(changes: EdgeChangeset<FlowEdge>): void {
@@ -256,12 +415,19 @@ function insertEdge(link: Link): boolean {
   return true;
 }
 
-export function canConnect(link: Parameters<typeof checkConnection>[2]) {
+export function canConnect(wanted: Parameters<typeof checkConnection>[2]) {
   const { nodes, edges } = get();
+  const [source, sourceHandle] = realEnd(wanted.source, wanted.sourceHandle);
+  const [target, targetHandle] = realEnd(wanted.target, wanted.targetHandle);
+  const link = { source, sourceHandle, target, targetHandle };
+  // It has outputs only for whoever calls the project.
+  if (nodes.find((node) => node.id === source)?.data.type === OUTPUT_TYPE) {
+    return { ok: false as const, reason: 'У Output Response нет выходов' };
+  }
   return checkConnection(
     registry,
     {
-      nodes: nodes.map((node) => ({ id: node.id, type: node.data.type })),
+      nodes: nodes.map((node) => ({ id: node.id, type: node.data.type, params: node.data.params })),
       edges: toGraph({ nodes: [], edges }).edges.filter(
         (edge) => edge.target !== link.target || edge.targetHandle !== link.targetHandle,
       ),
@@ -290,7 +456,7 @@ export interface LooseEnd {
 /** The first port of `nodeId` that can finish the link; free ports win over occupied ones. */
 export function completeLink(end: LooseEnd, nodeId: string): Link | null {
   const { nodes, edges } = get();
-  const definition = registry.get(nodes.find((node) => node.id === nodeId)?.data.type ?? '');
+  const definition = definitionOf(nodes.find((node) => node.id === nodeId));
   if (!definition) return null;
   const links: Link[] =
     end.type === 'source'
@@ -334,8 +500,51 @@ export function insertAdapter(type: string, link: Link): void {
   if (second) insertEdge(second);
 }
 
+/** The ports of a node follow its fields: a renamed field keeps its links, a lost one loses them. */
+function setFields(nodeId: string, value: unknown): void {
+  const { nodes, edges } = get();
+  const node = nodes.find((candidate) => candidate.id === nodeId)!;
+  const before = fieldsOf(node.data.params);
+  const after = fieldsOf({ fields: value });
+  const renamed = new Map(
+    before.length === after.length
+      ? before.flatMap((field, i) => (field.name === after[i]!.name ? [] : [[field.name, after[i]!.name] as const]))
+      : [],
+  );
+  const params: Record<string, unknown> = { ...node.data.params, fields: value };
+  for (const field of before) {
+    const name = renamed.get(field.name) ?? field.name;
+    const kept = after.find((candidate) => candidate.name === name)?.kind === field.kind;
+    const test = params[testParam(field.name)];
+    delete params[testParam(field.name)];
+    if (kept && test !== undefined) params[testParam(name)] = test;
+  }
+  const next = nodes.map((other) => (other === node ? { ...node, data: { ...node.data, params } } : other));
+  const rename = (handle: string) => {
+    const [scope, name] = handle.split(':', 2) as [string, string];
+    return `${scope}:${renamed.get(name) ?? name}`;
+  };
+  const described = next.map((other) => ({ id: other.id, type: other.data.type, params: other.data.params }));
+  const links = edges.flatMap((edge) => {
+    if (edge.source !== nodeId && edge.target !== nodeId) return [edge];
+    const link = {
+      source: edge.source,
+      sourceHandle: edge.source === nodeId ? rename(edge.sourceHandle!) : edge.sourceHandle!,
+      target: edge.target,
+      targetHandle: edge.target === nodeId ? rename(edge.targetHandle!) : edge.targetHandle!,
+    };
+    const check = checkConnection(registry, { nodes: described, edges: [] }, link);
+    return check.ok ? [toFlowEdge(link, check.kind)] : [];
+  });
+  set(withIssues({ nodes: next, edges: links }));
+  invalidate([nodeId, ...edges.filter((edge) => edge.source === nodeId).map((edge) => edge.target)]);
+}
+
 export function setParam(nodeId: string, name: string, value: unknown): void {
   remember(`${nodeId}.${name}`);
+  if (definitionOf(get().nodes.find((node) => node.id === nodeId))?.params[name]?.control.type === 'fields') {
+    return setFields(nodeId, value);
+  }
   const { nodes, edges } = get();
   // An account belongs to one service: choosing another service chooses again who pays.
   const payer = registry.get(nodes.find((node) => node.id === nodeId)?.data.type ?? '')?.params.account?.control;
@@ -359,12 +568,13 @@ export function removeNodes(ids: string[]): void {
   const { nodes, edges } = get();
   const gone = new Set(ids);
   const orphans = edges.filter((edge) => gone.has(edge.source)).map((edge) => edge.target);
-  set(
-    withIssues({
+  set({
+    ...withIssues({
       nodes: nodes.filter((node) => !gone.has(node.id)),
       edges: edges.filter((edge) => !gone.has(edge.source) && !gone.has(edge.target)),
     }),
-  );
+    folders: without(get().folders, gone),
+  });
   invalidate(orphans);
 }
 
@@ -407,16 +617,30 @@ export function duplicateNodes(ids: string[]): void {
         edge.data!.kind,
       ),
     );
-  set(
-    withIssues({
-      nodes: [...nodes.map((n) => (n.selected ? { ...n, selected: false } : n)), ...added],
+  // A folder copied whole is a folder again.
+  const { folders } = get();
+  const repeated = folders
+    .filter((folder) => folder.nodes.every((id) => copies.has(id)))
+    .map((folder) => ({ ...folder, id: newId(), nodes: folder.nodes.map((id) => copies.get(id)!) }));
+  const tucked = hiddenNodes(repeated);
+  set({
+    ...withIssues({
+      nodes: [
+        ...nodes.map((n) => (n.selected ? { ...n, selected: false } : n)),
+        ...added.map((node) => (tucked.has(node.id) ? { ...node, selected: false } : node)),
+      ],
       edges: [...edges, ...links],
     }),
-  );
+    folders: [...folders, ...repeated],
+  });
 }
 
 export function selectOnly(id: string | null): void {
+  const { folders } = get();
   set({
+    folders: folders.some((folder) => folder.collapsed && folder.nodes.includes(id ?? ''))
+      ? folders.map((folder) => (folder.nodes.includes(id!) ? { ...folder, collapsed: false } : folder))
+      : folders,
     nodes: get().nodes.map((node) =>
       (node.selected ?? false) === (node.id === id) ? node : { ...node, selected: node.id === id },
     ),
@@ -445,8 +669,27 @@ export function applyStates(incoming: NodeStates): void {
   set({ states: next, previews: seen });
 }
 
+/** A node of a called project is at work: the node that calls it shows that. */
+function applyInnerJob(owner: string, job: JobDTO): void {
+  const { nodes, states } = get();
+  if (!nodes.some((node) => node.id === owner)) return;
+  if (job.status !== 'processing' && job.status !== 'error') return;
+  const state: NodeStateDTO = {
+    ...(states[owner] ?? IDLE),
+    status: job.status,
+    error: job.status === 'error' ? `Внутри проекта: ${job.error}` : null,
+    job: { ...job, nodeId: owner },
+  };
+  set({ states: { ...states, [owner]: state } });
+}
+
 export function applyJob(job: JobDTO): void {
+  const owner = ownerOf(job.nodeId);
+  if (owner !== job.nodeId) return applyInnerJob(owner, job);
   const { nodes, states, previews } = get();
+  // A failure inside a called project cancels the job of the call, which would hide the reason.
+  const shown = states[job.nodeId]?.job;
+  if (shown?.status === 'error' && shown.id !== job.id && shown.runId === job.runId && job.status === 'canceled') return;
   if (!nodes.some((node) => node.id === job.nodeId)) return;
   const current = states[job.nodeId]?.job;
   if (current) {

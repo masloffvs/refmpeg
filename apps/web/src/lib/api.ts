@@ -1,5 +1,5 @@
 import type { Graph } from '@remppeg/node-sdk';
-import type { ModelManifest, StoredManifest } from '@remppeg/nodes';
+import type { Callable, ModelManifest, StoredManifest } from '@remppeg/nodes';
 import type {
   AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO,
   SystemDTO, UpdateDTO, Viewport,
@@ -63,6 +63,7 @@ export const api = {
   deleteKey: (id: string) => request<void>('DELETE', `/keys/${id}`),
 
   models: () => request<StoredManifest[]>('GET', '/models'),
+  callables: () => request<Callable[]>('GET', '/callables'),
   searchModels: (provider: CatalogModelDTO['provider'], query: string) =>
     request<CatalogModelDTO[]>('GET', `/catalog?${new URLSearchParams({ provider, query })}`),
   addModel: (provider: CatalogModelDTO['provider'], model: string) =>

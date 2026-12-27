@@ -1,28 +1,60 @@
 import {
-  Background, BackgroundVariant, ConnectionLineType, Controls, MiniMap, ReactFlow, SelectionMode, useReactFlow,
-  type FinalConnectionState, type FitViewOptions,
+  Background, BackgroundVariant, ConnectionLineType, Controls, MiniMap, NodeChangeset, ReactFlow, SelectionMode,
+  useReactFlow, useViewportStore, type FinalConnectionState, type FitViewOptions,
 } from '@xyflow/react';
 import { sourcePorts } from '@remppeg/node-sdk';
 import { registry } from '@remppeg/nodes';
 import type { Viewport } from '@remppeg/protocol';
 import type { DragEvent } from 'react';
+import { folderOrigin, folderView, real, realEnd, type FolderNode as Folder } from '../lib/folders.ts';
 import {
-  addNode, canConnect, changeEdges, changeNodes, completeLink, connect, insertAdapter, remember, useEditor,
-  type FlowEdge, type FlowNode, type Link, type LooseEnd,
+  addNode, canConnect, changeEdges, changeNodes, completeLink, connect, definitionOf, insertAdapter, moveNodes, remember,
+  sizeFolder, useEditor, type FlowEdge, type FlowNode, type Link, type LooseEnd,
 } from '../store/editor.ts';
 import { setViewport, uploadToCanvas } from '../store/session.ts';
 import { notify, openMenu } from '../store/ui.ts';
+import { FolderNode } from './FolderNode.tsx';
 import { KIND } from './kinds.ts';
 import { ASSET_MIME } from './MediaPanel.tsx';
 import { NodeCard } from './NodeCard.tsx';
 import { NODE_MIME } from './NodeCatalog.tsx';
 import { PortEdge } from './PortEdge.tsx';
 
-const nodeTypes = { card: NodeCard };
+const nodeTypes = { card: NodeCard, folder: FolderNode };
 const edgeTypes = { port: PortEdge };
 /** Room for the floating panels around the canvas. */
 const FIT: FitViewOptions = { maxZoom: 1, padding: { top: '88px', right: '24px', bottom: '24px', left: '112px' } };
-const nodeColor = (node: FlowNode) => KIND[sourcePorts(registry.get(node.data.type)!)[0]?.kind ?? 'video'].color;
+const nodeColor = (node: FlowNode | Folder) =>
+  node.type === 'folder'
+    ? 'var(--color-surface-container-highest)'
+    : KIND[sourcePorts(definitionOf(node)!)[0]?.kind ?? 'video'].color;
+
+/** Folders are not in the store: their moves become moves of the nodes inside. */
+function onNodesChange(changes: NodeChangeset<FlowNode | Folder>): void {
+  const { folders } = useEditor.getState();
+  if (folders.length === 0) return changeNodes(changes as NodeChangeset<FlowNode>);
+  const ids = new Set(folders.map((folder) => folder.id));
+  const list = changes.toArray();
+  const idOf = (change: (typeof list)[number]) => ('item' in change ? change.item?.id : change.id) ?? '';
+  for (const change of list) {
+    const folder = folders.find((candidate) => candidate.id === idOf(change));
+    if (!folder) continue;
+    if (change.type === 'dimensions' && change.dimensions && folder.collapsed) {
+      sizeFolder(folder.id, change.dimensions);
+    } else if (change.type === 'position' && change.position) {
+      // Asked anew every time: several moves may arrive before the canvas draws again.
+      const from = folderOrigin(folder, useEditor.getState().nodes);
+      if (from) moveNodes(folder.nodes, { x: change.position.x - from.x, y: change.position.y - from.y });
+    }
+  }
+  const rest = list.filter((change) => !ids.has(idOf(change)));
+  if (rest.length > 0) changeNodes(new NodeChangeset(rest) as unknown as NodeChangeset<FlowNode>);
+}
+
+/** Below this zoom the small print cannot be read, so it is not drawn either. */
+const FAR = 0.45;
+/** From this many nodes on, only those in view are put into the page. */
+const BIG = 60;
 
 const pointOf = (event: MouseEvent | TouchEvent) => {
   const point = 'changedTouches' in event ? event.changedTouches[0]! : event;
@@ -46,21 +78,27 @@ function explainRefusal(link: Link): void {
 function finishConnection(event: MouseEvent | TouchEvent, state: FinalConnectionState): void {
   const from = state.fromHandle;
   if (state.isValid || !from?.id) return;
-  const end: LooseEnd = { node: from.nodeId, handle: from.id, type: from.type };
+  const [node, handle] = realEnd(from.nodeId, from.id);
+  const end: LooseEnd = { node, handle, type: from.type };
   const at = pointOf(event);
 
   if (state.toHandle?.id) {
-    const [source, target] = end.type === 'source' ? [from, state.toHandle] : [state.toHandle, from];
+    const [source, target] = from.type === 'source' ? [from, state.toHandle] : [state.toHandle, from];
     if (source.type === target.type) return;
-    return explainRefusal({
+    return explainRefusal(real({
       source: source.nodeId, sourceHandle: source.id!, target: target.nodeId, targetHandle: target.id!,
-    });
+    }));
   }
   // Dropped on the body of a node: pick the port for the user.
   const over = document.elementFromPoint(at.x, at.y)?.closest<HTMLElement>('.react-flow__node')?.dataset.id;
   if (over === from.nodeId) return;
   if (!over) return openMenu({ type: 'add', at, end });
-  const link = completeLink(end, over);
+  const folder = useEditor.getState().folders.find((candidate) => candidate.id === over);
+  let link: Link | null = null;
+  for (const candidate of folder?.nodes ?? [over]) {
+    link = candidate === end.node ? null : completeLink(end, candidate);
+    if (link) break;
+  }
   if (link) connect(link);
   else notify('У этой ноды нет подходящего порта', { tone: 'error' });
 }
@@ -68,7 +106,12 @@ function finishConnection(event: MouseEvent | TouchEvent, state: FinalConnection
 export function Canvas({ initialViewport }: { initialViewport: Viewport | null }) {
   const nodes = useEditor((state) => state.nodes);
   const edges = useEditor((state) => state.edges);
+  const folders = useEditor((state) => state.folders);
+  const sizes = useEditor((state) => state.folderSizes);
+  const view = folderView(nodes, edges, folders, sizes);
   const flow = useReactFlow();
+  // Only the answer, so that zooming does not re-render the canvas at every step.
+  const far = useViewportStore((state) => state.transform[2] < FAR);
 
   const onDrop = (event: DragEvent) => {
     event.preventDefault();
@@ -82,14 +125,16 @@ export function Canvas({ initialViewport }: { initialViewport: Viewport | null }
   };
 
   return (
-    <ReactFlow<FlowNode, FlowEdge>
-      nodes={nodes}
-      edges={edges}
+    <ReactFlow<FlowNode | Folder, FlowEdge>
+      nodes={view.nodes}
+      edges={view.edges}
+      className={far ? 'far' : ''}
+      onlyRenderVisibleElements={!far && nodes.length > BIG}
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
-      onNodesChange={changeNodes}
+      onNodesChange={onNodesChange}
       onEdgesChange={changeEdges}
-      onConnect={(connection) => connect(connection as Link)}
+      onConnect={(connection) => connect(real(connection as Link))}
       onConnectEnd={finishConnection}
       isValidConnection={(link) => canConnect(link).ok}
       onNodeDragStart={() => remember()}
@@ -104,7 +149,12 @@ export function Canvas({ initialViewport }: { initialViewport: Viewport | null }
       }}
       onNodeContextMenu={(event, node) => {
         event.preventDefault();
-        openMenu({ type: 'node', at: { x: event.clientX, y: event.clientY }, nodeId: node.id });
+        const at = { x: event.clientX, y: event.clientY };
+        openMenu(node.type === 'folder' ? { type: 'folder', at, folderId: node.id } : { type: 'node', at, nodeId: node.id });
+      }}
+      onSelectionContextMenu={(event) => {
+        event.preventDefault();
+        openMenu({ type: 'selection', at: { x: event.clientX, y: event.clientY } });
       }}
       onEdgeContextMenu={(event, edge) => {
         event.preventDefault();
@@ -129,7 +179,7 @@ export function Canvas({ initialViewport }: { initialViewport: Viewport | null }
       connectionRadius={28}
     >
       <Background variant={BackgroundVariant.Dots} gap={24} size={1.5} />
-      <MiniMap<FlowNode>
+      <MiniMap<FlowNode | Folder>
         pannable
         zoomable
         nodeColor={nodeColor}

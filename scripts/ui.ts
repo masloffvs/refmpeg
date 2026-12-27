@@ -201,6 +201,41 @@ try {
     await dialog.waitFor({ state: 'detached' });
   });
 
+  await step('nodes go into a folder that collapses and opens again', async () => {
+    const before = await page.locator('.react-flow__node').count();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Control+g');
+    const folder = page.locator('.react-flow__node-folder');
+    await folder.getByRole('button', { name: 'Свернуть папку' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.react-flow__node').length === 1);
+    await saved();
+    await page.reload();
+    await folder.getByRole('button', { name: 'Развернуть папку' }).click();
+    await page.waitForFunction((count) => document.querySelectorAll('.react-flow__node').length === count + 1, before);
+    await folder.getByRole('button', { name: 'Действия с папкой' }).click();
+    await page.getByText('Разгруппировать', { exact: true }).click();
+    await folder.waitFor({ state: 'detached' });
+    await saved();
+  });
+
+  await step('a project gets its doors and shows how to call it', async () => {
+    for (const title of ['Input Request', 'Output Response']) {
+      await page.locator('.react-flow__pane').click({ position: { x: 700, y: 120 } });
+      await page.keyboard.press('Tab');
+      await page.getByLabel('Найти ноду').fill(title);
+      await page.keyboard.press('Enter');
+      await node(title).waitFor();
+      await page.getByRole('button', { name: 'Добавить поле' }).click();
+      await node(title).getByText('field1', { exact: true }).waitFor();
+    }
+    await page.getByText(`/api/projects/${project}/call`).waitFor();
+    // A renamed field renames the port.
+    await page.getByRole('textbox', { name: 'Имя поля' }).fill('result');
+    await page.keyboard.press('Enter');
+    await node('Output Response').getByText('result', { exact: true }).waitFor();
+    await saved();
+  });
+
   await step('the project is deleted from the list', async () => {
     await page.getByRole('button', { name: 'К проектам' }).click();
     const card = page.getByRole('listitem').filter({ hasText: NAME });

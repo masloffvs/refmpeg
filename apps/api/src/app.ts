@@ -3,6 +3,7 @@ import {
   NO_PROXY, projects, publishAsset, getProjectUpload, MAX_PROJECT_BYTES, setProjectUpload, uploadKey, queue, redis, UPDATE_KEY, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
 } from '@remppeg/infra';
 import { emptyGraph, isMediaArtifact, NodeError } from '@remppeg/node-sdk';
+import { callableOf } from '@remppeg/nodes';
 import {
   addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, MAX_UPLOAD_BYTES,
   renameKeyAccountSchema, renameProjectSchema, createProjectUploadSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO, type UpdateDTO,
@@ -11,6 +12,7 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { callProject, callStatus, doorsOf, MAX_WAIT } from './call.ts';
 import { graphStates, startRun } from './planner.ts';
 import { signAsset, signJob, signStates } from './urls.ts';
 
@@ -181,6 +183,35 @@ app.get('/projects/:id/jobs', async (c) => {
     .orderBy(desc(jobs.createdAt))
     .limit(100);
   return c.json(rows.map((row) => signJob(toJobDTO(row))));
+});
+
+/* ── A project as a function: for other projects and over HTTP ──────────── */
+
+app.get('/callables', async (c) => {
+  const rows = await db.select({ id: projects.id, name: projects.name, graph: projects.graphJson }).from(projects);
+  return c.json(rows.flatMap((row) => callableOf(row.id, row) ?? []));
+});
+
+/** Where the caller reached us, to give back links that work from there. */
+const originOf = (c: Context) => `${c.req.header('x-forwarded-proto') ?? 'http'}://${c.req.header('host')}`;
+
+app.get('/projects/:id/call', async (c) => c.json(doorsOf(await getProject(c))));
+
+app.post('/projects/:id/call', async (c) => {
+  const project = await getProject(c);
+  const wait = Number(c.req.query('wait') ?? MAX_WAIT);
+  const result = await callProject(project, c.req.raw, {
+    origin: originOf(c),
+    wait: Number.isFinite(wait) ? Math.min(MAX_WAIT, Math.max(0, wait)) : MAX_WAIT,
+  });
+  return c.json(result, result.status === 'running' ? 202 : result.status === 'completed' ? 200 : 422);
+});
+
+app.get('/projects/:id/call/:runId', async (c) => {
+  const { id } = await getProject(c);
+  const runId = c.req.param('runId');
+  if (!z.uuid().safeParse(runId).success) throw notFound('Вызов');
+  return c.json(await callStatus(id, runId, originOf(c)));
 });
 
 app.get('/cache/:hash/:output/download', async (c) => {

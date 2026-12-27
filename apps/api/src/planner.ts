@@ -2,13 +2,14 @@ import {
   NodeError, nodeIssues, topologicalOrder, withAncestors, withDescendants,
   type Graph, type GraphIssue, type GraphNode, type MediaArtifact,
 } from '@remppeg/node-sdk';
-import { registry } from '@remppeg/nodes';
+import { callableDefinition, expandProjects, OUTPUT_TYPE, ownerOf, registry, type CalledProject } from '@remppeg/nodes';
 import {
-  createInvocation, db, enqueueJob, executeInline, findCached, jobs, loadModels, mediaAssets, publishJob, runs,
+  createInvocation, db, enqueueJob, executeInline, findCached, jobs, loadModels, mediaAssets, projects, publishJob, runs, saveCached,
   toJobDTO, type Binding, type JobRow, type Outputs,
 } from '@remppeg/infra';
 import { isTerminal, type NodeStates } from '@remppeg/protocol';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
+import { z } from 'zod';
 
 interface Resolved {
   node: GraphNode;
@@ -20,14 +21,32 @@ interface Resolved {
   error: string | null;
 }
 
+async function loadProject(id: string): Promise<CalledProject | null> {
+  if (!z.uuid().safeParse(id).success) return null;
+  const [row] = await db.select().from(projects).where(eq(projects.id, id));
+  return row ? { name: row.name, graph: row.graphJson } : null;
+}
+
+/** The graph that is really rendered: every called project unfolded into its nodes. */
+async function unfold(graph: Graph) {
+  const expansion = await expandProjects(graph, loadProject);
+  // So that a call that cannot be made still has ports for the links around it.
+  for (const callable of expansion.callables) registry.add(callableDefinition(callable));
+  return expansion;
+}
+
+/** An error inside a called project is shown on the node that calls it. */
+const inside = (nodeId: string, message: string) =>
+  ownerOf(nodeId) === nodeId ? message : `Внутри проекта: ${message}`;
+
 /** Works out, without running anything, what is known about every node of a graph. */
 async function resolveGraph(
   projectId: string,
-  graph: Graph,
+  { graph, issues: unmade, projects: called }: Awaited<ReturnType<typeof unfold>>,
   forced: ReadonlySet<string> = new Set(),
 ): Promise<Map<string, Resolved>> {
   await loadModels(graph.nodes.map((node) => node.type));
-  const rows = await db.select().from(mediaAssets).where(eq(mediaAssets.projectId, projectId));
+  const rows = await db.select().from(mediaAssets).where(inArray(mediaAssets.projectId, [projectId, ...called]));
   const assets = new Map<string, MediaArtifact>();
   for (const row of rows) if (row.metadataJson) assets.set(row.id, row.metadataJson);
 
@@ -42,11 +61,12 @@ async function resolveGraph(
   const byId = new Map(graph.nodes.map((node) => [node.id, node]));
 
   async function compute(node: GraphNode): Promise<Resolved> {
+    const refused = unmade.filter((issue) => issue.nodeId === node.id);
     const base: Resolved = {
       node,
       inputHash: null,
       outputs: null,
-      issues: nodeIssues(registry, graph, node),
+      issues: refused.length > 0 ? refused : nodeIssues(registry, graph, node),
       error: null,
     };
     const incoming = graph.edges.filter((edge) => edge.target === node.id);
@@ -67,13 +87,15 @@ async function resolveGraph(
     if (Object.keys(bound).length !== incoming.length) return base;
 
     try {
-      const definition = registry.get(node.type)!;
+      const definition = registry.of(node)!;
       const invocation = createInvocation(definition, node.params, bound, (id) => assets.get(id));
-      const outputs = forced.has(node.id)
+      const outputs = forced.has(ownerOf(node.id))
         ? null
         : definition.runtime === 'inline'
           ? await executeInline(invocation)
           : await findCached(invocation.inputHash);
+      // The node that calls a project shows these results, and they are downloaded by this hash.
+      if (outputs && definition.id === OUTPUT_TYPE) await saveCached(invocation.inputHash, definition.id, outputs);
       return { ...base, inputHash: invocation.inputHash, outputs };
     } catch (error) {
       if (error instanceof NodeError) return { ...base, error: error.message };
@@ -117,12 +139,31 @@ function toStates(resolved: Map<string, Resolved>, latest: Map<string, JobRow>):
   return states;
 }
 
+/** Puts what happens inside a called project onto the node that calls it. */
+function fold(states: NodeStates, resolved: Map<string, Resolved>): NodeStates {
+  for (const [id, entry] of resolved) {
+    const owner = ownerOf(id);
+    if (owner === id) continue;
+    const inner = states[id]!;
+    delete states[id];
+    const state = states[owner];
+    if (!state) continue;
+    const problem = inner.error ?? entry.issues[0]?.message;
+    if (inner.status === 'processing' && inner.job) {
+      states[owner] = { ...state, status: 'processing', job: { ...inner.job, nodeId: owner } };
+    } else if (problem && !state.outputs) {
+      states[owner] = { ...state, status: 'error', error: inside(id, problem) };
+    }
+  }
+  return states;
+}
+
 export async function graphStates(projectId: string, graph: Graph): Promise<NodeStates> {
   const [resolved, latest] = await Promise.all([
-    resolveGraph(projectId, graph),
+    unfold(graph).then((expansion) => resolveGraph(projectId, expansion)),
     latestJobs(projectId),
   ]);
-  return toStates(resolved, latest);
+  return fold(toStates(resolved, latest), resolved);
 }
 
 export async function startRun(
@@ -130,34 +171,36 @@ export async function startRun(
   graph: Graph,
   options: { targets: string[]; force: boolean },
 ): Promise<{ runId: string | null; issues: GraphIssue[]; nodes: NodeStates }> {
-  const known = new Set(graph.nodes.map((node) => node.id));
+  const expansion = await unfold(graph);
+  const flat = expansion.graph;
+  const known = new Set(flat.nodes.map((node) => node.id));
   const targets = options.targets.filter((id) => known.has(id));
-  const wanted = withAncestors(graph, targets.length > 0 ? targets : known);
+  const wanted = withAncestors(flat, targets.length > 0 ? targets : known);
   const forced = new Set(options.force ? targets : []);
-  const resolved = await resolveGraph(projectId, graph, forced);
+  const resolved = await resolveGraph(projectId, expansion, forced);
 
   const issues: GraphIssue[] = [];
   const broken: string[] = [];
   for (const [id, entry] of resolved) {
     if (!wanted.has(id)) continue;
-    if (entry.error) issues.push({ nodeId: id, message: entry.error });
-    issues.push(...entry.issues);
+    if (entry.error) issues.push({ nodeId: ownerOf(id), message: inside(id, entry.error) });
+    issues.push(...entry.issues.map((issue) => ({ nodeId: ownerOf(id), message: inside(id, issue.message) })));
     if (entry.error || entry.issues.length > 0) broken.push(id);
   }
   // An unfinished corner of the canvas must not stop the rest from rendering.
-  const blocked = withDescendants(graph, broken);
+  const blocked = withDescendants(flat, broken);
 
   const created = new Map<string, JobRow>();
   const runId = crypto.randomUUID();
   const rows: (typeof jobs.$inferInsert)[] = [];
   const jobIds = new Map<string, string>();
-  for (const node of topologicalOrder(graph)) {
+  for (const node of topologicalOrder(flat)) {
     const entry = resolved.get(node.id)!;
     if (!wanted.has(node.id) || blocked.has(node.id) || entry.outputs) continue;
     const id = crypto.randomUUID();
     jobIds.set(node.id, id);
     const bindings: Record<string, Binding> = {};
-    for (const edge of graph.edges.filter((e) => e.target === node.id)) {
+    for (const edge of flat.edges.filter((e) => e.target === node.id)) {
       const output = edge.sourceHandle.slice('out:'.length);
       const artifact = resolved.get(edge.source)?.outputs?.[output];
       bindings[edge.targetHandle] = artifact
@@ -174,8 +217,8 @@ export async function startRun(
       paramsJson: node.params,
       bindingsJson: bindings,
       dependsOn: [...new Set(dependsOn)],
-      remote: registry.get(node.type)!.runtime === 'remote',
-      force: forced.has(node.id),
+      remote: registry.of(node)!.runtime === 'remote',
+      force: forced.has(ownerOf(node.id)),
       inputHash: entry.inputHash,
       status: dependsOn.length > 0 ? 'waiting' : 'queued',
     });
@@ -195,5 +238,5 @@ export async function startRun(
 
   const latest = await latestJobs(projectId);
   for (const [nodeId, row] of created) latest.set(nodeId, latest.get(nodeId) ?? row);
-  return { runId: rows.length > 0 ? runId : null, issues, nodes: toStates(resolved, latest) };
+  return { runId: rows.length > 0 ? runId : null, issues, nodes: fold(toStates(resolved, latest), resolved) };
 }

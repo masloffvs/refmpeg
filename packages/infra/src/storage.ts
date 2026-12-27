@@ -40,6 +40,10 @@ export const storage = {
     await client.write(key, Bun.file(path), { type });
   },
 
+  async put(key: string, body: Blob): Promise<void> {
+    await client.write(key, body, { type: body.type || 'application/octet-stream' });
+  },
+
   async removePrefix(prefix: string): Promise<void> {
     for (;;) {
       const page = await client.list({ prefix, maxKeys: 500 });

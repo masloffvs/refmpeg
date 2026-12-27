@@ -239,6 +239,17 @@
   --xy-selection-background-color: color-mix(in srgb, var(--color-primary) 10%, transparent);
   --xy-selection-border: 1px solid var(--color-primary);
 }
+/* Zoomed far out, a big graph is mostly text too small to read, and drawing it is what lags. */
+.react-flow.far .react-flow__node-card :is(li > span, p, label, textarea, input, select, button, .node-note, header > span:not(:first-child), header svg) {
+  visibility: hidden;
+}
+/* An open folder lies under its nodes and lets the canvas through: only its title bar is solid. */
+.react-flow__node.folder-frame {
+  pointer-events: none !important;
+}
+.react-flow__node.folder-frame header {
+  pointer-events: auto;
+}
 .react-flow__node:focus-visible {
   outline: none;
 }

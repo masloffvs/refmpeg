@@ -1,3 +1,4 @@
+import { copyText } from '../lib/clipboard.ts';
 import { notify, reportError } from '../store/ui.ts';
 import { Button, Icon } from '../ui/controls.tsx';
 
@@ -7,20 +8,7 @@ export function AboutPage() {
   const copy = async () => {
     const text = [`remppeg v${version}`, revision, builtAt].filter(Boolean).join(' · ');
     try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(text);
-      else {
-        // Plain HTTP on a LAN has no Clipboard API.
-        const field = document.createElement('textarea');
-        field.value = text;
-        field.style.position = 'fixed';
-        document.body.append(field);
-        try {
-          field.select();
-          if (!document.execCommand('copy')) throw new Error('Не удалось скопировать данные');
-        } finally {
-          field.remove();
-        }
-      }
+      await copyText(text);
       notify('Информация о сборке скопирована');
     } catch (error) {
       reportError(error);

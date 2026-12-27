@@ -2,7 +2,9 @@ import type { ProjectDTO } from '@remppeg/protocol';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
 import { useEffect, useRef, useState } from 'react';
 import { navigate } from '../lib/router.ts';
-import { addNode, duplicateNodes, redo, undo, useEditor } from '../store/editor.ts';
+import {
+  addNode, duplicateNodes, groupNodes, redo, selectAll, selectedNodes, undo, ungroupSelected, useEditor,
+} from '../store/editor.ts';
 import { openSession, run, uploadToCanvas } from '../store/session.ts';
 import { openMenu, openPicker, openRemotion, togglePanel, useUi, type Panel } from '../store/ui.ts';
 import { Button, cx, EmptyState, Icon, IconButton } from '../ui/controls.tsx';
@@ -59,7 +61,7 @@ export function EditorPage({ projectId }: { projectId: string }) {
           onRename={(name) => setProject({ ...project, name })}
         />
         <SidePanel projectId={project.id} />
-        <Inspector projectName={project.name} />
+        <Inspector projectId={project.id} projectName={project.name} />
         <Welcome />
         <Menus />
         <ModelPicker />
@@ -85,9 +87,12 @@ function Shortcuts() {
       if (command && key === 'KeyZ') (event.shiftKey ? redo : undo)();
       else if (command && key === 'KeyY') redo();
       else if (command && key === 'KeyD') {
-        duplicateNodes(useEditor.getState().nodes.filter((node) => node.selected).map((node) => node.id));
+        duplicateNodes(selectedNodes());
       } else if (command && key === 'KeyA') {
-        flow.setNodes((nodes) => nodes.map((node) => ({ ...node, selected: true })));
+        selectAll();
+      } else if (command && key === 'KeyG') {
+        if (event.shiftKey) ungroupSelected();
+        else groupNodes(selectedNodes());
       } else if (!command && (event.key === 'Tab' || event.key === '/')) {
         if (event.key === 'Tab' && target !== document.body && !target.closest('.react-flow')) return;
         openMenu({ type: 'add', at: pointer, end: null });

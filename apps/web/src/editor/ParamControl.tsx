@@ -1,10 +1,11 @@
-import type { MediaKind, ParamDef, SelectOption } from '@remppeg/node-sdk';
+import type { Field, MediaKind, ParamDef, SelectOption } from '@remppeg/node-sdk';
 import { useId, useRef, useState, type CSSProperties } from 'react';
 import { formatNumber, formatTimecode, parseTimecode } from '../lib/format.ts';
 import { navigate } from '../lib/router.ts';
 import { providerOf, useEditor } from '../store/editor.ts';
 import { upload } from '../store/session.ts';
 import { cx, Icon, Switch } from '../ui/controls.tsx';
+import { FieldsControl } from './FieldsControl.tsx';
 import { FrameSampler } from './Preview.tsx';
 
 const FIELD =
@@ -141,6 +142,8 @@ function Control({ id, nodeId, param, value, invalid, onChange }: {
           className="w-32"
         />
       );
+    case 'fields':
+      return <FieldsControl value={value as Field[]} onChange={onChange} />;
     case 'boolean':
       return <Switch label={param.label} checked={Boolean(value)} onChange={onChange} />;
     case 'select':

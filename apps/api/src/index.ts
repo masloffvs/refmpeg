@@ -1,5 +1,5 @@
 import { createRedis, EVENTS_PATTERN, reconcile } from '@remppeg/infra';
-import type { ProjectEvent } from '@remppeg/protocol';
+import { MAX_CALL_BYTES, type ProjectEvent } from '@remppeg/protocol';
 import { z } from 'zod';
 import { app } from './app.ts';
 import { signAsset, signJob } from './urls.ts';
@@ -12,8 +12,12 @@ const server = Bun.serve<Socket>({
   port: Number(process.env.PORT ?? 4000),
   // Seconds. A catalogue of a provider is waited for 20, and the default of 10 would cut the answer to the editor first.
   idleTimeout: 45,
+  // The files of a call over HTTP arrive in the request itself.
+  maxRequestBodySize: MAX_CALL_BYTES,
   fetch(request, server) {
     const url = new URL(request.url);
+    // A call waits for its render, far longer than any other request.
+    if (request.method === 'POST' && /^\/api\/projects\/[^/]+\/call$/.test(url.pathname)) server.timeout(request, 255);
     if (url.pathname !== '/ws') return app.fetch(request);
     const projectId = url.searchParams.get('project');
     if (!z.uuid().safeParse(projectId).success) return new Response('Bad project', { status: 400 });

@@ -1,10 +1,11 @@
 import { isMediaKind, sourcePorts, targetPorts, visibleOutputs, visiblePorts, type PortKind } from '@remppeg/node-sdk';
-import { registry } from '@remppeg/nodes';
+import { OUTPUT_TYPE, registry } from '@remppeg/nodes';
 import type { NodeStateDTO, OutputsDTO } from '@remppeg/protocol';
 import { Handle, Position, useConnection, type NodeProps } from '@xyflow/react';
 import type { CSSProperties } from 'react';
+import { realEnd, type FolderNode } from '../lib/folders.ts';
 import { formatNumber } from '../lib/format.ts';
-import { setParam, useDefinition, useEditor, type FlowNode } from '../store/editor.ts';
+import { definitionOf, linksOf, setParam, useDefinition, useEditor, type FlowNode } from '../store/editor.ts';
 import { cx, Icon, LinearProgress } from '../ui/controls.tsx';
 import { KIND } from './kinds.ts';
 import { ParamControl } from './ParamControl.tsx';
@@ -14,24 +15,21 @@ const mediaOf = (outputs: OutputsDTO | null | undefined): MediaDTO[] =>
   Object.values(outputs ?? {}).filter((artifact): artifact is MediaDTO => isMediaKind(artifact.kind));
 
 export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
-  const definition = useDefinition(data.type)!;
+  const definition = useDefinition(data.type, data.params)!;
   const state = useEditor((s) => s.states[id]);
   const issues = useEditor((s) => s.issues[id]);
   const remembered = useEditor((s) => s.previews[id]);
-  const links = useEditor((s) =>
-    s.edges
-      .filter((edge) => edge.source === id || edge.target === id)
-      .map((edge) => (edge.source === id ? edge.sourceHandle : edge.targetHandle))
-      .join('|'),
-  ).split('|');
+  const links = useEditor((s) => linksOf(s.edges).get(id) ?? '').split('|');
   const assetId = typeof data.params.asset === 'string' ? data.params.asset : '';
   const asset = useEditor((s) => s.assets[assetId]);
   const upload = useEditor((s) => s.uploads[assetId]);
 
   const known = state?.outputs ?? remembered;
-  const outputs = visibleOutputs(sourcePorts(definition), links, Object.keys(known ?? {}), { ...definition.defaults, ...data.params });
+  const produced = visibleOutputs(sourcePorts(definition), links, Object.keys(known ?? {}), { ...definition.defaults, ...data.params });
+  // Output Response hands its results to the caller, not to nodes of this canvas.
+  const outputs = data.type === OUTPUT_TYPE ? [] : produced;
   const inputs = visiblePorts(targetPorts(definition), links);
-  const main = outputs[0]?.kind ?? 'video';
+  const main = produced[0]?.kind ?? 'video';
   const isValue = definition.meta.category === 'value' || !isMediaKind(main);
   const isSource = definition.meta.category === 'source';
   const files = mediaOf(known);
@@ -176,12 +174,12 @@ function Placeholder({ icon, text }: { icon: string; text: string }) {
   return (
     <div className="flex aspect-video flex-col items-center justify-center gap-2 rounded-2xl bg-surface-container-low px-4 text-center text-outline">
       <Icon name={icon} size={28} />
-      <span className="line-clamp-2 text-small break-all">{text}</span>
+      <span className="node-note line-clamp-2 text-small break-all">{text}</span>
     </div>
   );
 }
 
-function PortRow({ side, node, handle, kind, accepts, linked, label, value, muted }: {
+export function PortRow({ side, node, handle, kind, accepts, linked, label, value, muted }: {
   side: 'left' | 'right';
   node: string;
   handle: string;
@@ -197,13 +195,18 @@ function PortRow({ side, node, handle, kind, accepts, linked, label, value, mute
   const compatible = useConnection((connection) => {
     if (!connection.inProgress) return true;
     const from = connection.fromHandle;
-    if (from.nodeId === node) return from.id === handle;
+    // A port on a collapsed folder stands for a port of one of its nodes.
+    const [fromNode, fromId] = realEnd(from.nodeId, from.id);
+    const [ownNode, ownHandle] = realEnd(node, handle);
+    if (fromNode === ownNode) return fromId === ownHandle;
     if (from.type === type) return false;
-    const other = registry.get((connection.fromNode as unknown as FlowNode).data.type);
+    const carrier = connection.fromNode as unknown as FlowNode | FolderNode;
+    const owner = carrier.type === 'folder' ? useEditor.getState().nodes.find((n) => n.id === fromNode) : carrier;
+    const other = definitionOf(owner);
     if (!other) return false;
     return from.type === 'source'
-      ? accepts.includes(sourcePorts(other).find((port) => port.handle === from.id)?.kind ?? 'string')
-      : (targetPorts(other).find((port) => port.handle === from.id)?.accepts.includes(kind) ?? false);
+      ? accepts.includes(sourcePorts(other).find((port) => port.handle === fromId)?.kind ?? 'string')
+      : (targetPorts(other).find((port) => port.handle === fromId)?.accepts.includes(kind) ?? false);
   });
   return (
     <li className={cx('relative flex h-7 items-center gap-2 px-4', side === 'right' && 'justify-end')}>

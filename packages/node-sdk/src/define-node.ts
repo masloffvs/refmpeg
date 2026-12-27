@@ -21,6 +21,7 @@ export const NODE_CATEGORIES = {
   adapter: { label: 'Адаптеры', icon: 'material-symbols:sync-alt-rounded' },
   value: { label: 'Значения', icon: 'material-symbols:data-object-rounded' },
   output: { label: 'Экспорт', icon: 'material-symbols:movie-outline-rounded' },
+  project: { label: 'Проекты', icon: 'material-symbols:api-rounded' },
 } as const;
 export type NodeCategory = keyof typeof NODE_CATEGORIES;
 
@@ -137,6 +138,8 @@ export interface NodeDefinition<
   /** Fills defaults, so a partial object from an older graph still parses. */
   readonly paramsSchema: z.ZodType<StoredParams<P>>;
   readonly defaults: StoredParams<P>;
+  /** Set on nodes whose ports are written into their params: the definition for those params. */
+  readonly shape?: (params: Readonly<Record<string, unknown>>) => AnyNodeDefinition;
   validate(params: StoredParams<P>): string | null;
   processing(args: {
     inputs: InputValues<I>;

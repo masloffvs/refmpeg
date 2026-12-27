@@ -585,7 +585,8 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   );
   const covered = new Set(graph.nodes.map((node) => node.type));
   // Those that cost money have a scenario of their own.
-  const local = registry.all.filter((definition) => definition.runtime !== 'remote' && !MODELS_AND_REELS.includes(definition) && !WORDING.includes(definition));
+  const local = registry.all.filter((definition) => definition.runtime !== 'remote' && definition.meta.category !== 'project'
+    && !MODELS_AND_REELS.includes(definition) && !WORDING.includes(definition));
   check('nodes: every registered node is exercised', local.every((d) => covered.has(d.id)), local.filter((d) => !covered.has(d.id)).map((d) => d.id));
   await p.save(graph);
   const { status, jobs, state } = await p.run();
@@ -1260,6 +1261,98 @@ async function gateway(p: Project, picture: File) {
   check('gateway: scripts are compressed', bundle.headers.get('content-encoding') === 'gzip' || bundle.headers.get('vary')?.includes('Accept-Encoding'), Object.fromEntries(bundle.headers));
 }
 
+/** A project with doors, called from another project and over HTTP. */
+async function calls(p: Project, clip: File, tone: File) {
+  const asset = await p.upload(clip);
+  const door = { fields: [{ name: 'clip', kind: 'video' }, { name: 'title', kind: 'string' }] };
+  const answers = { fields: [{ name: 'result', kind: 'video' }, { name: 'label', kind: 'string' }] };
+  const run = crypto.randomUUID().slice(0, 8);
+  const inner = build(
+    ['in', 'project.input', { ...door, test_clip: asset.id, test_title: `sample ${run}` }],
+    ['soft', 'color.blur', { radius: 3 }, { 'in:video': 'in.clip' }],
+    ['text', 'composite.text', {}, { 'in:video': 'soft.video', 'param:text': 'in.title' }],
+    ['out', 'project.output', answers, { 'in:result': 'text.video', 'in:label': 'in.title' }],
+    ['aside', 'color.blur', { radius: 9 }, { 'in:video': 'in.clip' }],
+  );
+  await p.save(inner);
+  const alone = await p.run(['out']);
+  check('calls: the project runs by hand on its test values', alone.status === 'completed' && !!media(alone.state.out?.outputs, 'result')
+    && !alone.jobs.some((job) => job.nodeId === 'aside'), [alone.status, alone.state.out]);
+
+  const callable = (await http<{ projectId: string; inputs: unknown[] }[]>('GET', '/callables')).find((c) => c.projectId === p.id);
+  check('calls: a project with doors is offered to others', callable?.inputs.length === 2, callable);
+
+  const outer = await Project.create('e2e caller');
+  try {
+    const own = await outer.upload(clip);
+    const folders = [{ id: 'f', name: 'Source', collapsed: true, nodes: ['video'] }];
+    await outer.save({
+      ...build(
+        ['video', 'source.video', { asset: own.id }],
+        ['called', `project:${p.id}`, { title: `nested ${run}` }, { 'in:clip': 'video.video' }],
+        ['after', 'color.blur', { radius: 2 }, { 'in:video': 'called.result' }],
+      ),
+      folders,
+    });
+    const stored = await http<ProjectDTO>('GET', `/projects/${outer.id}`);
+    // Postgres keeps the keys of JSON in an order of its own.
+    check('folders: the graph keeps them', Bun.deepEquals(stored.graph.folders, folders), stored.graph.folders);
+    const nested = await outer.run();
+    const label = nested.state.called?.outputs?.label;
+    check('calls: a project is a node of another one', nested.status === 'completed' && !!media(nested.state.after?.outputs)
+      && label?.kind === 'string' && label.value === `nested ${run}`, [nested.status, nested.state]);
+    check('calls: its nodes render under the node that calls it', nested.jobs.some((job) => job.nodeId === 'called/text')
+      && Object.keys(nested.state).sort().join() === 'after,called,video', [nested.jobs.map((job) => job.nodeId), Object.keys(nested.state)]);
+    check('calls: the input of the called project is left alone', !nested.jobs.some((job) => job.nodeId.endsWith('aside')));
+    const download = await fetch(file(`/api/cache/${nested.state.called?.inputHash}/result/download`), { redirect: 'manual' });
+    check('calls: the result of the call can be downloaded', download.status === 302, download.status);
+
+    await outer.save(build(['lost', `project:${crypto.randomUUID()}`]));
+    const lost = await outer.run();
+    check('calls: a deleted project is reported on its node', lost.issues.some((i) => i.nodeId === 'lost' && i.message.includes('удалён')), lost.issues);
+  } finally {
+    await outer.dispose();
+  }
+
+  interface Answer { status: string; runId: string | null; statusUrl: string | null; outputs?: Record<string, { kind: string; url?: string; value?: unknown }>; error?: string }
+  const call = async (body: FormData | string, query = '') => {
+    const response = await fetch(`${WEB}/api/projects/${p.id}/call${query}`, {
+      method: 'POST', body, ...(typeof body === 'string' ? { headers: { 'content-type': 'application/json' } } : {}),
+    });
+    return { code: response.status, answer: (await response.json()) as Answer };
+  };
+
+  const form = new FormData();
+  form.set('clip', clip);
+  form.set('title', `http ${run}`);
+  const sent = await call(form);
+  const result = sent.answer.outputs?.result?.url;
+  const video = result ? await fetch(result) : null;
+  check('calls: files and values go in over HTTP, results come back', sent.code === 200 && video?.ok
+    && (video?.headers.get('content-type') ?? '').startsWith('video/') && sent.answer.outputs?.label?.value === `http ${run}`, sent);
+
+  const json = JSON.stringify({ clip: asset.id, title: `later ${run}` });
+  const queued = await call(json, '?wait=0');
+  let state = queued.answer;
+  for (let i = 0; i < 600 && state.status === 'running'; i++) {
+    await Bun.sleep(300);
+    state = (await (await fetch(state.statusUrl!)).json()) as Answer;
+  }
+  check('calls: a caller that does not wait is given where to ask', queued.code === 202 && state.status === 'completed' && !!state.outputs?.result, [queued, state]);
+  const again = await call(json);
+  check('calls: the same call again comes from the cache', again.code === 200 && again.answer.runId === null && !!again.answer.outputs?.result, again);
+
+  const wrong = await call(JSON.stringify({ clop: 1 }));
+  const mistyped = new FormData();
+  mistyped.set('clip', tone);
+  const refused = await call(mistyped);
+  check('calls: a wrong request is explained', wrong.code === 400 && /clop/.test((wrong.answer as { error?: string }).error ?? '')
+    && refused.code === 400 && /video/.test(refused.answer.error ?? ''), [wrong, refused]);
+
+  const after = await p.state();
+  check('calls: calling leaves the canvas of the project as it was', !!after.out?.outputs && Object.keys(after).length === 5, after);
+}
+
 /* ── Run ─────────────────────────────────────────────────────────────────── */
 
 for (const definition of registry.all) targetPorts(definition);
@@ -1299,6 +1392,7 @@ await Promise.all([
   scenario('remotion', (p) => remotion(p)),
   scenario('vision', (p) => visionAndReels(p)),
   scenario('text', (p) => wording(p)),
+  scenario('calls', (p) => calls(p, clip!, tone!)),
   ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock))] : []),
 ]);
 // Alone, after the rest: it asks every service, and the others count what each service was asked.

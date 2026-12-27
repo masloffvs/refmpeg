@@ -3,7 +3,8 @@ import type { ProjectDTO, ProjectEvent, Viewport } from '@remppeg/protocol';
 import type { XYPosition } from '@xyflow/react';
 import { api, uploadFile } from '../lib/api.ts';
 import {
-  addNode, applyAsset, applyJob, applyStates, forgetAsset, learnModels, loadGraph, setUpload, toGraph, useEditor,
+  addNode, applyAsset, applyJob, applyStates, forgetAsset, learnCallables, learnModels, loadGraph, setUpload, toGraph,
+  useEditor,
 } from './editor.ts';
 import { notify, reportError, useUi } from './ui.ts';
 
@@ -26,15 +27,17 @@ const serialize = (s: Session) =>
   JSON.stringify({ graph: toGraph(useEditor.getState()), viewport: s.viewport });
 
 export async function openSession(projectId: string): Promise<{ project: ProjectDTO; close(): void }> {
-  const [project, assets, states, models, accounts] = await Promise.all([
+  const [project, assets, states, models, accounts, callables] = await Promise.all([
     api.project(projectId),
     api.assets(projectId),
     api.state(projectId),
     api.models(),
     api.keyAccounts(),
+    api.callables(),
   ]);
   // Before the graph: a node whose type is unknown would be dropped from it.
   learnModels(models);
+  learnCallables(callables, projectId, project.graph.nodes.map((node) => node.type));
   useEditor.setState({ accounts });
   const current: Session = {
     projectId,
@@ -50,7 +53,9 @@ export async function openSession(projectId: string): Promise<{ project: Project
   useUi.setState({ saving: 'saved', menu: null, picker: null });
 
   const unsubscribe = useEditor.subscribe((state, previous) => {
-    if (state.nodes !== previous.nodes || state.edges !== previous.edges) scheduleSave(current);
+    if (state.nodes !== previous.nodes || state.edges !== previous.edges || state.folders !== previous.folders) {
+      scheduleSave(current);
+    }
   });
   const disconnect = connectSocket(current);
   const beforeUnload = (event: BeforeUnloadEvent) => {

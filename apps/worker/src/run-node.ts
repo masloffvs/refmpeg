@@ -3,7 +3,7 @@ import { hostname } from 'node:os';
 import { extname, join } from 'node:path';
 import { isMediaArtifact, NodeError, type Artifact, type MediaArtifact } from '@remppeg/node-sdk';
 import { FFmpegCommand } from '@remppeg/node-sdk/ffmpeg';
-import { registry } from '@remppeg/nodes';
+import { OUTPUT_TYPE, registry } from '@remppeg/nodes';
 import {
   advanceRun, createInvocation, db, execute, executeInline, findCached, jobs, loadModels, mediaAssets,
   publishJob, saveCached, settleJob, storage, type JobRow,
@@ -25,7 +25,7 @@ export class BusyError extends Error {}
 
 async function loadInvocation(job: JobRow) {
   await loadModels([job.nodeType]);
-  const definition = registry.get(job.nodeType);
+  const definition = registry.of({ type: job.nodeType, params: job.paramsJson });
   if (!definition) throw new NodeError(`Неизвестный тип ноды «${job.nodeType}»`);
 
   const upstreamIds = Object.values(job.bindingsJson).flatMap((b) => ('jobId' in b ? [b.jobId] : []));
@@ -42,9 +42,13 @@ async function loadInvocation(job: JobRow) {
     bound[handle] = artifact;
   }
 
+  // By id: a node of a called project works with the files of that project.
+  const wanted = Object.entries(definition.params).flatMap(([name, param]) =>
+    param.control.type === 'asset' && typeof job.paramsJson[name] === 'string' ? [job.paramsJson[name]] : [],
+  );
   const assets = new Map<string, MediaArtifact>();
-  if (Object.values(definition.params).some((param) => param.control.type === 'asset')) {
-    const rows = await db.select().from(mediaAssets).where(eq(mediaAssets.projectId, job.projectId));
+  if (wanted.length > 0) {
+    const rows = await db.select().from(mediaAssets).where(inArray(mediaAssets.id, wanted));
     for (const row of rows) if (row.metadataJson) assets.set(row.id, row.metadataJson);
   }
   return createInvocation(definition, job.paramsJson, bound, (id) => assets.get(id));
@@ -73,7 +77,10 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
       settleJob(job, { status, inputHash, outputs });
 
     if (definition.runtime === 'inline') {
-      return await finish('completed', await executeInline(invocation));
+      const outputs = await executeInline(invocation);
+      // Downloaded from the node that called the project.
+      if (definition.id === OUTPUT_TYPE) await saveCached(inputHash, definition.id, outputs);
+      return await finish('completed', outputs);
     }
     const hit = job.force ? null : await findCached(inputHash);
     if (hit) return await finish('cached', hit);

@@ -17,11 +17,20 @@ export const graphEdgeSchema = z.object({
   target: z.string(),
   targetHandle: z.string(),
 });
+/** A group of nodes that moves and collapses as one. It changes nothing about what is rendered. */
+export const graphFolderSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().max(80),
+  collapsed: z.boolean(),
+  nodes: z.array(z.string().max(64)).max(500),
+});
 export const graphSchema = z.object({
   version: z.literal(1),
   nodes: z.array(graphNodeSchema).max(500),
   edges: z.array(graphEdgeSchema).max(2000),
+  folders: z.array(graphFolderSchema).max(200).optional(),
 });
+export type Folder = z.infer<typeof graphFolderSchema>;
 export type GraphNode = z.infer<typeof graphNodeSchema>;
 export type GraphEdge = z.infer<typeof graphEdgeSchema>;
 export type Graph = z.infer<typeof graphSchema>;
@@ -194,16 +203,19 @@ export type ConnectionCheck =
 
 export function checkConnection(
   registry: NodeRegistry,
-  graph: Pick<Graph, 'edges'> & { nodes: readonly Pick<GraphNode, 'id' | 'type'>[] },
+  graph: Pick<Graph, 'edges'> & { nodes: readonly (Pick<GraphNode, 'id' | 'type'> & Partial<Pick<GraphNode, 'params'>>)[] },
   connection: ConnectionLike,
 ): ConnectionCheck {
   const { source, target } = connection;
   if (!source || !target) return { ok: false, reason: 'Соединение не завершено' };
   if (source === target) return { ok: false, reason: 'Нельзя соединить ноду саму с собой' };
 
-  const typeOf = (id: string) => graph.nodes.find((node) => node.id === id)?.type;
-  const from = registry.get(typeOf(source) ?? '');
-  const to = registry.get(typeOf(target) ?? '');
+  const definitionOf = (id: string) => {
+    const node = graph.nodes.find((candidate) => candidate.id === id);
+    return node && registry.of(node);
+  };
+  const from = definitionOf(source);
+  const to = definitionOf(target);
   if (!from || !to) return { ok: false, reason: 'Неизвестная нода' };
 
   const output = sourcePorts(from).find((port) => port.handle === connection.sourceHandle);
@@ -230,7 +242,7 @@ export interface GraphIssue {
 
 /** Structural problems of one node: missing inputs, bad params, broken edges. */
 export function nodeIssues(registry: NodeRegistry, graph: Graph, node: GraphNode): GraphIssue[] {
-  const definition = registry.get(node.type);
+  const definition = registry.of(node);
   if (!definition) return [{ nodeId: node.id, message: `Неизвестный тип ноды «${node.type}»` }];
 
   const messages: string[] = [];

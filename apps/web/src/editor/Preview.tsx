@@ -42,9 +42,12 @@ export function ScrubPreview({ artifact, dimmed }: { artifact: MediaDTO; dimmed:
   if (kind === 'image') {
     return (
       <img
-        src={artifact.previewUrl ?? artifact.url}
+        // The thumbnail, not the original: decoding dozens of 4K pictures made the canvas crawl.
+        // A GIF keeps its own file, so that it still moves.
+        src={(artifact.mimeType === 'image/gif' ? undefined : artifact.thumbUrl) ?? artifact.previewUrl ?? artifact.url}
         alt=""
         draggable={false}
+        decoding="async"
         style={{ aspectRatio: aspect(artifact) }}
         className={cx('w-full rounded-2xl bg-surface-container-lowest object-contain', dimmed && 'opacity-40')}
       />

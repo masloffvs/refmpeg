@@ -1,4 +1,4 @@
-import { registry } from '@remppeg/nodes';
+import { ownerOf, registry } from '@remppeg/nodes';
 import type { JobDTO } from '@remppeg/protocol';
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api.ts';
@@ -36,7 +36,13 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
       {jobs?.map((saved) => {
         const live = states[saved.nodeId]?.job;
         const job = live?.id === saved.id ? live : saved;
-        const definition = registry.get(nodes.find((node) => node.id === job.nodeId)?.data.type ?? '');
+        // Jobs of a called project belong to the node that calls it; those of HTTP calls to none.
+        const owner = ownerOf(job.nodeId);
+        const node = nodes.find((candidate) => candidate.id === owner);
+        const definition = registry.get(node?.data.type ?? '');
+        const title = job.nodeId.startsWith('@')
+          ? 'Вызов по HTTP'
+          : definition && `${definition.meta.title}${owner === job.nodeId ? '' : ' · внутри'}`;
         const facts = [
           formatAgo(job.createdAt),
           job.durationMs !== null && job.status === 'completed' && `${(job.durationMs / 1000).toFixed(1)} с`,
@@ -47,13 +53,13 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
             <button
               type="button"
               disabled={!definition}
-              onClick={() => selectOnly(job.nodeId)}
+              onClick={() => selectOnly(owner)}
               title={job.error ?? undefined}
               className="state-layer flex w-full items-center gap-3 rounded-2xl px-3 py-2 text-left disabled:opacity-50"
             >
               <Icon name={definition?.meta.icon ?? 'material-symbols:delete-outline-rounded'} className="text-on-surface-variant" />
               <span className="min-w-0 grow">
-                <span className="block truncate text-label">{definition?.meta.title ?? 'Нода удалена'}</span>
+                <span className="block truncate text-label">{title ?? 'Нода удалена'}</span>
                 <span className="block truncate text-small text-outline">{facts.join(' · ')}</span>
               </span>
               {job.status === 'canceled' ? (
