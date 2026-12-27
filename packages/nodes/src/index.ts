@@ -96,6 +96,7 @@ export const registry = createRegistry([
   split.SplitSilenceNode,
   split.SplitMeaningNode,
   topics.TopicSplitterNode,
+  split.VideoTopicSplitterNode,
   compress.CompressVideoNode,
   compress.CompressImageNode,
   compress.CompressAudioNode,

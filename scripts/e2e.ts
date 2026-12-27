@@ -380,6 +380,7 @@ async function splitting(p: Project, { events }: Mock) {
       ['info', 'value.media-info', {}, { 'in:media': 'speech.audio' }],
       ['topics', 'ai.split-meaning', { account: gemini, parts: 2, language: 'en', look: `run ${run}`, tolerance: 200 }, { 'in:video': 'long.video', 'in:audio': 'speech.audio' }],
       ['second', 'video.fade', {}, { 'in:video': 'topics.part.2' }],
+      ['themes', 'ai.video-topic-splitter', { account: gemini, topics: 2, language: 'en', tolerance: 200 }, { 'in:video': 'long.video', 'in:audio': 'speech.audio' }],
     ));
     const { state } = await p.run();
     const part = (id: string, i: number) => media(state[id]?.outputs, `part.${i}`)?.info.duration ?? 0;
@@ -397,6 +398,8 @@ async function splitting(p: Project, { events }: Mock) {
     check('split: speech is cut into parts with titles', halves.every((h) => h > 1) && near(halves[0]! + halves[1]!, length, 0.1) && text('topics', 'title.1') === 'part 1' && text('topics', 'title.2') === 'part 2', [halves, length, state.topics]);
     const asked = events.find((e) => e.event === 'submit' && e.input?.system_instruction?.includes(`run ${run}`));
     check('split: the model is given numbered sentences with their times', /^1 \[0:00\] .*cats/i.test(asked?.input.text ?? '') && /rockets/i.test(asked?.input.text ?? ''), asked?.input.text);
+    const themes = [1, 2].map((i) => media(state.themes?.outputs, `topic.${i}`)?.info.duration ?? 0);
+    check('split: each topic is glued from its places of the video', themes.every((t) => t > 1) && near(themes[0]! + themes[1]!, length, 0.15) && text('themes', 'title.1') === 'found 1' && text('themes', 'title.2') === 'found 2', [themes, length, state.themes]);
     check('split: a part feeds the next node', near(media(state.second?.outputs)?.info.duration, halves[1]!, 0.1), [media(state.second?.outputs)?.info, halves]);
   } finally {
     await http('DELETE', `/keystore/${gemini}`, undefined, 204);

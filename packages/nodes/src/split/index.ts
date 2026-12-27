@@ -1,7 +1,8 @@
-import { defineNode, NodeError, Param, Port, type MediaFile, type ProcessingContext } from '@remppeg/node-sdk';
+import { defineNode, NodeError, Param, Port, type MediaFile, type PortDef, type ProcessingContext } from '@remppeg/node-sdk';
 import { z } from 'zod';
+import { askTopics, tooManyNames, topicParams } from '../ai/topic-splitter.ts';
 import { language, listen } from '../reels/captions.ts';
-import { onFrames, parseLevels, pauseCut, sentences, silenceCuts, type Level } from './cuts.ts';
+import { changes, onFrames, parseLevels, pauseCut, sentences, silenceCuts, stretches, type Level } from './cuts.ts';
 
 export * from './cuts.ts';
 
@@ -48,22 +49,37 @@ async function loudness(ctx: ProcessingContext, sound: MediaFile): Promise<Level
 }
 
 /**
- * One file for each piece between the cuts. Every frame goes to exactly one of them: a piece ends
- * a millisecond before the frame the next one starts with.
+ * One stretch of the video as a file. Every frame goes to exactly one stretch: it ends a
+ * millisecond before the frame the next one starts with.
  */
+async function cutOut(
+  ctx: ProcessingContext,
+  video: MediaFile,
+  [start, end]: [number, number],
+  duration: number,
+  progress: [number, number],
+  joined = false,
+) {
+  // Pieces that are joined later keep their sound raw: encoded one by one it would drift.
+  const outPath = ctx.tempFile(joined ? '.mov' : '.mp4');
+  const seek = start === 0 ? 0 : start - 0.001;
+  const command = ctx.ffmpeg().input(video.path, '-ss', seek.toFixed(4)).output(outPath, joined ? { video: 'h264', audio: 'pcm' } : undefined);
+  if (end < duration) {
+    command.setDuration(end - start);
+    // Sound as long as the picture, or every stretch would shift the ones joined after it.
+    if (joined && video.info.hasAudio) command.audioFilter('apad');
+  } else command.expectDuration(duration - start);
+  await command.run({ progress });
+  return outPath;
+}
+
+/** One file for each piece between the cuts. */
 async function cutInto(ctx: ProcessingContext, video: MediaFile, cuts: number[], duration: number, from: number) {
   const starts = [0, ...cuts];
   const parts: Record<string, string> = {};
+  const share = (100 - from) / starts.length;
   for (const [i, start] of starts.entries()) {
-    const outPath = ctx.tempFile('.mp4');
-    const seek = i === 0 ? 0 : start - 0.001;
-    const command = ctx.ffmpeg().input(video.path, '-ss', seek.toFixed(4)).output(outPath);
-    const end = starts[i + 1];
-    if (end !== undefined) command.setDuration(end - start);
-    else command.expectDuration(duration - start);
-    const share = (100 - from) / starts.length;
-    await command.run({ progress: [from + share * i, from + share * (i + 1)] });
-    parts[`part.${i + 1}`] = outPath;
+    parts[`part.${i + 1}`] = await cutOut(ctx, video, [start, starts[i + 1] ?? duration], duration, [from + share * i, from + share * (i + 1)]);
   }
   return parts;
 }
@@ -183,5 +199,67 @@ export const SplitMeaningNode = defineNode({
     const cuts = onFrames(chosen.slice(0, -1).map(({ last }) => pauseCut(levels, spoken[last - 1]!, spoken[last]!)), duration, fps);
     const titles = Object.fromEntries(chosen.map(({ title }, i) => [`title.${i + 1}`, title.trim()]));
     return { ...(await cutInto(ctx, inputs.video, cuts, duration, 40)), ...titles };
+  },
+});
+
+const themes = 10;
+
+export const VideoTopicSplitterNode = defineNode({
+  id: 'ai.video-topic-splitter',
+  runtime: 'remote',
+  meta: {
+    title: 'Video Topic Splitter',
+    category: 'ai',
+    icon: 'material-symbols:movie-edit-outline-rounded',
+    description: 'Раскладывает видео с речью по темам: все куски одной темы склеиваются в её выход (Whisper и нейросеть, до 10 минут)',
+  },
+  inputs: {
+    video: Port.video({ label: 'Video' }),
+    audio: Port.audio({ label: 'Speech (optional)', optional: true }),
+  },
+  outputs: {
+    ...(Port.list('video', 'topic', { label: 'Topic', max: themes, countedBy: 'topics' }) as Record<string, PortDef<'video'>>),
+    ...(Port.list('string', 'title', { label: 'Title', max: themes, countedBy: 'topics' }) as Record<string, PortDef<'string'>>),
+  },
+  params: { ...topicParams, language, tolerance },
+  validate: (params) => tooManyNames(params.names, params.topics),
+  async processing({ inputs, params, ctx }) {
+    const { duration, sound } = source(inputs.video, inputs.audio, params.tolerance);
+    const spoken = sentences(await listen(ctx, { audio: sound }, { language: params.language }));
+    const { titles, topics } = await askTopics(ctx, params, spoken.map((s) => s.text));
+
+    const levels = await loudness(ctx, sound);
+    const fps = inputs.video.info.fps ?? 30;
+    const cuts = onFrames(changes(topics).map((i) => pauseCut(levels, spoken[i - 1]!, spoken[i]!)), duration, fps);
+    const found = stretches(topics, cuts, duration);
+
+    const result: Record<string, string> = {};
+    let done = 0;
+    const at = (count: number) => 40 + (60 * count) / (cuts.length + 1);
+    for (let topic = 1; topic <= params.topics; topic++) {
+      result[`title.${topic}`] = titles[topic - 1]!;
+      // A subject that was named and never spoken of has no video.
+      const spans = found.get(topic);
+      if (!spans) continue;
+      const files: string[] = [];
+      for (const span of spans) {
+        files.push(await cutOut(ctx, inputs.video, span, duration, [at(done), at(done + 1)], spans.length > 1));
+        done++;
+      }
+      if (files.length === 1) {
+        result[`topic.${topic}`] = files[0]!;
+        continue;
+      }
+      const list = await ctx.writeText('.txt', files.map((path) => `file '${path}'\n`).join(''));
+      const outPath = ctx.tempFile('.mp4');
+      await ctx
+        .ffmpeg()
+        .input(list, '-f', 'concat', '-safe', '0')
+        .expectDuration(spans.reduce((sum, [start, end]) => sum + end - start, 0))
+        .output(outPath, { video: 'copy', audio: 'aac' })
+        .run({ progress: [at(done), at(done)] });
+      result[`topic.${topic}`] = outPath;
+    }
+    return result;
   },
 });

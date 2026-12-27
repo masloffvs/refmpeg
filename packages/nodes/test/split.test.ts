@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { sourcePorts, visibleOutputs } from '@remppeg/node-sdk';
-import { onFrames, parseLevels, quietest, sentences, silenceCuts, type Level } from '../src/split/cuts.ts';
-import { readParts, SplitSilenceNode } from '../src/split/index.ts';
+import { changes, onFrames, parseLevels, quietest, sentences, silenceCuts, stretches, type Level } from '../src/split/cuts.ts';
+import { readParts, SplitSilenceNode, VideoTopicSplitterNode } from '../src/split/index.ts';
 
 /** Loud all the way, quiet where told. Windows of 50 ms. */
 const sound = (seconds: number, quiet: [from: number, to: number][]): Level[] =>
@@ -66,5 +66,20 @@ describe('splitting', () => {
     expect(names(3)).toEqual(['part.1', 'part.2', 'part.3', 'cuts']);
     // A link to a part that is no longer asked for stays visible, so that it can be removed.
     expect(names(2, ['out:part.5'])).toEqual(['part.1', 'part.2', 'part.5', 'cuts']);
+  });
+});
+
+describe('video topic splitter', () => {
+  test('the video is cut where the subject changes, and each topic keeps all its stretches', () => {
+    const topics = [1, 1, 2, 1, 3, 3];
+    expect(changes(topics)).toEqual([2, 3, 4]);
+    expect([...stretches(topics, [4, 6, 8], 12)]).toEqual([[1, [[0, 4], [6, 8]]], [2, [[4, 6]]], [3, [[8, 12]]]]);
+    expect([...stretches([2, 2], [], 5)]).toEqual([[2, [[0, 5]]]]);
+  });
+
+  test('a video and a title for every topic', () => {
+    const shown = visibleOutputs(sourcePorts(VideoTopicSplitterNode), [], [], { topics: 2 }).map((port) => `${port.name}:${port.kind}`);
+    expect(shown).toEqual(['topic.1:video', 'topic.2:video', 'title.1:string', 'title.2:string']);
+    expect(VideoTopicSplitterNode.validate({ ...VideoTopicSplitterNode.defaults, names: 'a\nb\nc', topics: 2 })).toContain('Тем написано 3');
   });
 });

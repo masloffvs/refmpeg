@@ -87,6 +87,25 @@ export function pauseCut(levels: readonly Level[], before: Sentence, after: Sent
   return quietest(levels, Math.min(before.end - 0.05, middle), Math.max(after.start + 0.05, middle), middle);
 }
 
+/** The sentences before which the subject changes, so that the video is cut there. */
+export const changes = (topics: readonly number[]): number[] => topics.flatMap((topic, i) => (i > 0 && topic !== topics[i - 1] ? [i] : []));
+
+/**
+ * The stretches of each topic, in the order of the video. `cuts` holds a time for every change of
+ * subject, so together the stretches cover the video once.
+ */
+export function stretches(topics: readonly number[], cuts: readonly number[], duration: number): Map<number, [number, number][]> {
+  const starts = [0, ...changes(topics)];
+  const found = new Map<number, [number, number][]>();
+  starts.forEach((sentence, i) => {
+    const topic = topics[sentence]!;
+    const list = found.get(topic) ?? [];
+    list.push([i === 0 ? 0 : cuts[i - 1]!, cuts[i] ?? duration]);
+    found.set(topic, list);
+  });
+  return found;
+}
+
 /** Cuts land on whole frames, and each piece keeps at least one. */
 export function onFrames(cuts: readonly number[], duration: number, fps: number): number[] {
   const last = Math.max(1, Math.round(duration * fps));

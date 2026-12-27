@@ -1,4 +1,4 @@
-import { defineNode, NodeError, Param, Port, type ModelCall, type PortDef } from '@remppeg/node-sdk';
+import { defineNode, NodeError, Param, Port, type ModelCall, type PortDef, type ProcessingContext } from '@remppeg/node-sdk';
 import { z } from 'zod';
 
 const MAX_TOPICS = 10;
@@ -128,6 +128,51 @@ function saidBy(service: Service, answer: unknown): string {
   return String((service === 'fal' ? output : text) ?? '');
 }
 
+/** What both splitters are told: the subjects and who sorts by them. */
+export const topicParams = {
+  names: Param.text({
+    label: 'Topic names, one per line (empty = found by the model)',
+    default: '',
+    multiline: true,
+    placeholder: 'Цена\nДоставка\nОтзывы',
+  }),
+  topics: Param.number({ label: 'Topics', default: 3, min: 2, max: MAX_TOPICS, integer: true, slider: false }),
+  service: Param.select({
+    label: 'Service',
+    default: 'gemini',
+    options: (Object.keys(SERVICES) as Service[]).map((value) => ({ value, label: SERVICES[value].label })),
+  }),
+  account: Param.account({ provider: { from: 'service' } }),
+  model: Param.text({ label: 'Model (empty = the usual one of the service)', default: '' }),
+};
+
+export function tooManyNames(names: string, topics: number): string | null {
+  const count = namesOf(names).length;
+  return count > topics ? `Тем написано ${count}, а выходов ${topics}: увеличьте «Topics»` : null;
+}
+
+/** Asks the model which topic each line belongs to. */
+export async function askTopics(
+  ctx: ProcessingContext,
+  params: { names: string; topics: number; service: string; account: unknown; model: string },
+  lines: string[],
+): Promise<{ titles: string[]; topics: number[] }> {
+  const names = namesOf(params.names);
+  if (names.length === 0 && lines.length < params.topics) {
+    throw new NodeError(`Фраз всего: ${lines.length}, на ${params.topics} тем не разложить`);
+  }
+  const service = params.service as Service;
+  const answer = await ctx.callModel({
+    ...request(service, params.model.trim() || SERVICES[service].model, instruction(params.topics, names), lines.map((line, i) => `${i + 1} ${line}`).join('\n')),
+    accountId: params.account as string,
+  });
+  const { titles, topics } = readTopics(saidBy(service, answer), params.topics, lines.length);
+  if (names.length === 0 && new Set(topics).size < params.topics) {
+    throw new NodeError(`Модель нашла меньше тем, чем ${params.topics}. Уменьшите «Topics» или нажмите «Перерендерить»`);
+  }
+  return { titles: Array.from({ length: params.topics }, (_, i) => names[i] ?? titles[i] ?? ''), topics };
+}
+
 export const TopicSplitterNode = defineNode({
   id: 'ai.topic-splitter',
   runtime: 'remote',
@@ -142,48 +187,17 @@ export const TopicSplitterNode = defineNode({
     ...(Port.list('string', 'topic', { label: 'Topic', max: MAX_TOPICS, countedBy: 'topics' }) as Record<string, PortDef<'string'>>),
     ...(Port.list('string', 'title', { label: 'Title', max: MAX_TOPICS, countedBy: 'topics' }) as Record<string, PortDef<'string'>>),
   },
-  params: {
-    names: Param.text({
-      label: 'Topic names, one per line (empty = found by the model)',
-      default: '',
-      multiline: true,
-      placeholder: 'Цена\nДоставка\nОтзывы',
-    }),
-    topics: Param.number({ label: 'Topics', default: 3, min: 2, max: MAX_TOPICS, integer: true, slider: false }),
-    service: Param.select({
-      label: 'Service',
-      default: 'gemini',
-      options: (Object.keys(SERVICES) as Service[]).map((value) => ({ value, label: SERVICES[value].label })),
-    }),
-    account: Param.account({ provider: { from: 'service' } }),
-    model: Param.text({ label: 'Model (empty = the usual one of the service)', default: '' }),
-  },
-  validate(params) {
-    const names = namesOf(params.names);
-    return names.length > params.topics ? `Тем написано ${names.length}, а выходов ${params.topics}: увеличьте «Topics»` : null;
-  },
+  params: topicParams,
+  validate: (params) => tooManyNames(params.names, params.topics),
   async processing({ inputs, params, ctx }) {
     const all = segments(inputs.text);
-    const names = namesOf(params.names);
     if (all.length === 0) throw new NodeError('Текст пустой');
-    if (names.length === 0 && all.length < params.topics) {
-      throw new NodeError(`В тексте всего фраз: ${all.length}, на ${params.topics} тем не разложить`);
-    }
-    const numbered = all.map((segment, i) => `${i + 1} ${segment.text}`).join('\n');
-    const service = params.service as Service;
-    const answer = await ctx.callModel({
-      ...request(service, params.model.trim() || SERVICES[service].model, instruction(params.topics, names), numbered),
-      accountId: params.account as string,
-    });
-    const { titles, topics } = readTopics(saidBy(service, answer), params.topics, all.length);
+    const { titles, topics } = await askTopics(ctx, params, all.map((segment) => segment.text));
 
     const result: Record<string, string> = {};
     for (let topic = 1; topic <= params.topics; topic++) {
       result[`topic.${topic}`] = gather(all, topics, topic);
-      result[`title.${topic}`] = names[topic - 1] ?? titles[topic - 1] ?? '';
-      if (names.length === 0 && result[`topic.${topic}`] === '') {
-        throw new NodeError(`Модель нашла меньше тем, чем ${params.topics}. Уменьшите «Topics» или нажмите «Перерендерить»`);
-      }
+      result[`title.${topic}`] = titles[topic - 1]!;
     }
     return result;
   },
