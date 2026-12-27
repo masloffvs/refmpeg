@@ -1,4 +1,4 @@
-import type { Field, MediaKind, ParamDef, SelectOption } from '@remppeg/node-sdk';
+import type { Field, MediaKind, ParamDef, ScenePoint, SelectOption } from '@remppeg/node-sdk';
 import { useId, useRef, useState, type CSSProperties } from 'react';
 import { formatNumber, formatTimecode, parseTimecode } from '../lib/format.ts';
 import { navigate } from '../lib/router.ts';
@@ -7,6 +7,7 @@ import { upload } from '../store/session.ts';
 import { cx, Icon, Switch } from '../ui/controls.tsx';
 import { FieldsControl } from './FieldsControl.tsx';
 import { FrameSampler } from './Preview.tsx';
+import { SceneControl } from './SceneControl.tsx';
 
 const FIELD =
   'rounded-xl bg-surface-container-highest px-3 text-on-surface outline-none ring-outline-variant ' +
@@ -144,6 +145,8 @@ function Control({ id, nodeId, param, value, invalid, onChange }: {
       );
     case 'fields':
       return <FieldsControl value={value as Field[]} onChange={onChange} />;
+    case 'scene':
+      return <SceneControl nodeId={nodeId} sources={control.sources} value={value as ScenePoint[]} onChange={onChange} />;
     case 'boolean':
       return <Switch label={param.label} checked={Boolean(value)} onChange={onChange} />;
     case 'select':

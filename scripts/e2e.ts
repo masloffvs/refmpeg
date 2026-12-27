@@ -5,10 +5,11 @@
  */
 import { join, resolve } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
+import { writePack } from '../packages/infra/src/sound-pack.ts';
 import { targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
-import { defineModel, registry, type ModelManifest } from '../packages/nodes/src/index.ts';
+import { defineModel, registry, SOUNDS, type ModelManifest } from '../packages/nodes/src/index.ts';
 import type {
-  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, RunResultDTO,
+  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, RunResultDTO,
   SystemDTO,
 } from '../packages/protocol/src/index.ts';
 import { fixture, mark } from './fixture.ts';
@@ -501,7 +502,36 @@ async function wording(p: Project) {
   check('text: a condition sets the length of a render', status === 'completed' && near(media(state.sign?.outputs)?.info.duration, 1), [status, media(state.sign?.outputs)?.info]);
 }
 
+/**
+ * The sound library of the run: stand-ins sealed with a password made up here, put where they take
+ * the place of the real ones, whose password no test knows.
+ */
+async function ownSounds(p: Project) {
+  // Silent but for a click where the real hit of a blow is, so that its placement can be heard.
+  const click = await fixture('click.mp3', '-f lavfi -i "sine=f=900:d=2.64" -af "volume=0:enable=\'not(between(t,0.035,0.075))\'"');
+  const rise = await fixture('rise.mp3', '-f lavfi -i "sine=f=500:d=3.24"');
+  const sounds = new Map<string, Buffer>();
+  for (const { id } of SOUNDS) sounds.set(id, Buffer.from(await (id === 'hit-1' ? click : rise).arrayBuffer()));
+  const password = `e2e ${crypto.randomUUID()}`;
+  const put = Bun.spawn(['docker', 'compose', 'exec', '-T', 'api', 'sh', '-c', 'cat > /keystore/sfx.pack'], { stdin: await writePack(sounds, password), stderr: 'pipe' });
+  if (await put.exited) throw new Error(await new Response(put.stderr).text());
+
+  await http('DELETE', '/license', undefined, 200);
+  await http('POST', '/license', { password: `${password}!` }, 403);
+  // A gain of its own each run, or the answer would come from the cache.
+  await p.save(build(['library', 'source.sfx', { sound: 'riser-3', gain: -Math.random() }]));
+  const locked = await p.run();
+  check('license: the library is closed without its password', /не активирована/.test(locked.state.library?.error ?? ''), locked.state.library);
+  const opened = await http<LicenseDTO>('POST', '/license', { password }, 200);
+  check('license: its password opens it', opened.activated && opened.sounds === SOUNDS.length, opened);
+  return async () => {
+    await http('DELETE', '/license', undefined, 200);
+    await Bun.$`docker compose exec -T api rm -f /keystore/sfx.pack`.quiet();
+  };
+}
+
 async function everyNode(p: Project, clip: File, silent: File, tone: File, picture: File) {
+  const closeSounds = await ownSounds(p);
   const [a, b, sound, image] = await Promise.all([clip, silent, tone, picture].map((source) => p.upload(source)));
   const src = { 'in:video': 'src.video' };
   // Noise does not compress: far more than a megabyte, so that fitting it takes real work.
@@ -532,6 +562,12 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['reel', 'video.concat', { fit: 'cover' }, { 'in:a': 'trim.video', 'in:b': 'copy.video', 'in:c': 'mute.video', 'in:d': 'trim.video', 'in:f': 'src.video' }],
     ['playlist', 'audio.sequence', {}, { 'in:a': 'tone.audio', 'in:b': 'audio.audio', 'in:c': 'tone.audio', 'in:d': 'volume.audio', 'in:e': 'audio.audio' }],
     ['xfade', 'video.crossfade', { duration: 0.5 }, { 'in:a': 'trim.video', 'in:b': 'mute.video' }],
+    ['whoosh', 'video.crossfade', { duration: 0.5, sfx: 'hit-1', sfxGain: 0 }, { 'in:a': 'wall.video', 'in:b': 'wall.video' }],
+    ['own', 'video.crossfade', { duration: 0.5 }, { 'in:a': 'trim.video', 'in:b': 'mute.video', 'in:sound': 'library.audio' }],
+    ['library', 'source.sfx', { sound: 'riser-3' }],
+    ['dry', 'audio.dry-voice', {}, { 'in:audio': 'audio.audio' }],
+    ['placed', 'audio.stereo-position', { place: 'hall', scene: [{ x: -0.2, y: 0 }, { x: 0.3, y: 0.5 }, { x: 0, y: -0.5 }] }, { 'in:a': 'tone.audio', 'in:b': 'library.audio', 'in:c': 'audio.audio' }],
+    ['left', 'audio.stereo-position', { place: 'field', scene: [{ x: -0.2, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }] }, { 'in:a': 'tone.audio' }],
     ['speed', 'video.speed', {}, { ...src, 'param:factor': 'two.value' }],
     ['slow', 'video.speed', {}, { ...src, 'param:factor': 'half.value' }],
     ['fade', 'video.fade', {}, src],
@@ -672,6 +708,28 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     const [r, g, b] = await pixel(glass, 160, 120);
     check('nodes: a lens does not swap colours', r! > 140 && g! < 100 && b! < 100, [r, g, b]);
   } else check('nodes: a lens does not swap colours', false, 'no video');
+  /** The sound of a result as samples, 8000 a second, channels taking turns. */
+  const samples = async (id: string, name: string | undefined, channels: number) => {
+    const bytes = new Uint8Array(await (await fetch(file(media(state[id]?.outputs, name)!.url!))).arrayBuffer());
+    return new Int16Array(await (await fixture('heard.raw', `-i @in -map 0:a:0 -ac ${channels} -ar 8000 -f s16le`, bytes)).arrayBuffer());
+  };
+  const energy = (pcm: Int16Array, from: number, to: number, step = 1) => {
+    let sum = 0;
+    for (let i = from; i < Math.min(to, pcm.length); i += step) sum += pcm[i]! ** 2;
+    return sum;
+  };
+  const hit = await samples('whoosh', undefined, 1);
+  let loudest = 0;
+  for (let i = 0; i < hit.length; i += 80) if (energy(hit, i, i + 160) > energy(hit, loudest, loudest + 160)) loudest = i;
+  // Two clips of 3 s with half a second of transition: its middle is at 2.75 s.
+  check('sound: a transition gets its sound on the middle', near(loudest / 8000, 2.75, 0.12), loudest / 8000);
+  length('whoosh', 5.5);
+  length('own', 4.5);
+  length('library', 3.24, 'audio');
+  length('dry', 4, 'audio');
+  length('placed', 4, 'audio');
+  const sides = await samples('left', 'audio', 2);
+  check('sound: a source on the left is louder in the left ear', energy(sides, 0, sides.length, 2) > 4 * energy(sides, 1, sides.length, 2), [energy(sides, 0, sides.length, 2), energy(sides, 1, sides.length, 2)]);
   check('nodes: a split video adds up to the whole', near((out('halves', 'part.1')?.duration ?? 0) + (out('halves', 'part.2')?.duration ?? 0), 4, 0.1), [out('halves', 'part.1'), out('halves', 'part.2')]);
   const bytes = (id: string, name?: string) => out(id, name)?.size ?? 0;
   check('compress: the video fits into the asked size', bytes('fit') > 300_000 && bytes('fit') <= 1_000_000 && bytes('noisy') > 3_000_000, [bytes('noisy'), bytes('fit')]);
@@ -687,6 +745,7 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   check('nodes: numbers travel through text', state.label?.outputs?.text && 'value' in state.label.outputs.text && state.label.outputs.text.value === '640 px', state.label);
   check('nodes: ProRes and HEVC come with a browser proxy', media(state.prores?.outputs)?.previewUrl && media(state.h265?.outputs)?.previewUrl);
   check('nodes: H.264 needs no proxy', media(state.h264?.outputs) && !media(state.h264?.outputs)?.previewUrl);
+  await closeSounds();
 }
 
 async function caching(p: Project, clip: File) {

@@ -1,11 +1,11 @@
 import {
-  addKey, addModel, apiKeys, cancelRuns, db, findCached, GPU_WORKER, jobs, keyAccounts, listKeyAccounts, listModels, mediaAssets,
+  activateLicense, addKey, addModel, apiKeys, cancelRuns, deactivateLicense, licenseStatus, db, findCached, GPU_WORKER, jobs, keyAccounts, listKeyAccounts, listModels, mediaAssets,
   NO_PROXY, projects, publishAsset, getProjectUpload, MAX_PROJECT_BYTES, setProjectUpload, uploadKey, queue, redis, UPDATE_KEY, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
 } from '@remppeg/infra';
 import { emptyGraph, isMediaArtifact, NodeError } from '@remppeg/node-sdk';
 import { callableOf } from '@remppeg/nodes';
 import {
-  addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, MAX_UPLOAD_BYTES,
+  activateLicenseSchema, addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, MAX_UPLOAD_BYTES,
   renameKeyAccountSchema, renameProjectSchema, createProjectUploadSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO, type UpdateDTO,
 } from '@remppeg/protocol';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -359,6 +359,19 @@ const tryProxy = (accountId: string, text: string | null) =>
     : sealProxy(accountId, text).catch((error: Error) => {
         throw new HTTPException(422, { message: error.message });
       });
+
+app.get('/license', async (c) => c.json(await licenseStatus()));
+
+app.post('/license', async (c) => {
+  const { password } = await body(c, activateLicenseSchema);
+  if (!(await activateLicense(password))) throw new HTTPException(403, { message: 'Пароль не подходит' });
+  return c.json(await licenseStatus());
+});
+
+app.delete('/license', async (c) => {
+  await deactivateLicense();
+  return c.json(await licenseStatus());
+});
 
 app.get('/keystore', async (c) => c.json(await listKeyAccounts()));
 

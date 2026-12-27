@@ -138,6 +138,7 @@ const inlineHost: ExecutionHost = {
     renderProject: forbidden('renderProject'),
     ml: forbidden('ml'),
     readText: forbidden('readText'),
+    librarySound: forbidden('librarySound'),
     reportProgress: () => {},
   },
 };

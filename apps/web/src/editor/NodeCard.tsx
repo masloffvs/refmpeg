@@ -39,6 +39,8 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
     definition.meta.category === 'ai'
       ? Object.entries(definition.params).find(([, { control }]) => control.type === 'text' && control.multiline)
       : undefined;
+  // Placing sources by eye is the whole point of a scene, so it is on the card too.
+  const scene = Object.entries(definition.params).find(([, { control }]) => control.type === 'scene');
   const busy = state?.status === 'processing';
   const pending = asset?.status === 'uploading' || asset?.status === 'processing';
   const failure = !pending && state?.status === 'error' ? state.error : null;
@@ -105,6 +107,18 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
             value={data.params[prompt[0]] ?? prompt[1].default}
             linked={false}
             onChange={(value) => setParam(id, prompt[0], value)}
+          />
+        </div>
+      )}
+
+      {scene && (
+        <div className="px-3 pt-2">
+          <ParamControl
+            nodeId={id}
+            param={{ ...scene[1], description: undefined }}
+            value={data.params[scene[0]] ?? scene[1].default}
+            linked={false}
+            onChange={(value) => setParam(id, scene[0], value)}
           />
         </div>
       )}

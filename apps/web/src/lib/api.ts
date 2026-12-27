@@ -1,7 +1,7 @@
 import type { Graph } from '@remppeg/node-sdk';
 import type { Callable, ModelManifest, StoredManifest } from '@remppeg/nodes';
 import type {
-  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO,
+  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO,
   SystemDTO, UpdateDTO, Viewport,
 } from '@remppeg/protocol';
 
@@ -30,6 +30,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
+  license: () => request<LicenseDTO>('GET', '/license'),
+  activate: (password: string) => request<LicenseDTO>('POST', '/license', { password }),
+  deactivate: () => request<LicenseDTO>('DELETE', '/license'),
   projects: () => request<ProjectSummaryDTO[]>('GET', '/projects'),
   createProject: (name: string) => request<ProjectDTO>('POST', '/projects', { name }),
   project: (id: string) => request<ProjectDTO>('GET', `/projects/${id}`),

@@ -52,6 +52,7 @@ export function Workspace({ children }: { children: ReactNode }) {
         <Section href="/favorites" icon="material-symbols:star-outline-rounded" name="Избранное" />
         <div className="mx-4 my-2 border-t border-outline-variant max-md:hidden" />
         <Section href="/keys" icon="material-symbols:key-outline-rounded" name="Ключи" />
+        <Section href="/license" icon="material-symbols:verified-outline-rounded" name="Лицензия" />
         <div className="mt-auto max-md:hidden" />
         <Section href="/about" icon="material-symbols:info-outline-rounded" name="О приложении" />
       </nav>

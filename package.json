@@ -20,6 +20,7 @@
     "down": "docker compose down",
     "logs": "docker compose logs -f gateway api worker",
     "deploy": "bun scripts/deploy.ts",
+    "pack-sounds": "bun scripts/pack-sounds.ts",
     "studio": "docker compose --profile tools up -d studio",
     "dev:infra": "docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait postgres redis minio renderer ml worker",
     "dev:api": "bun --watch --env-file=apps/api/.env.dev apps/api/src/index.ts",

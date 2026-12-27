@@ -9,6 +9,11 @@ export const fieldSchema = z.object({
 export type Field = z.infer<typeof fieldSchema>;
 export const MAX_FIELDS = 12;
 
+export interface ScenePoint {
+  x: number;
+  y: number;
+}
+
 export interface SelectOption<V extends string = string> {
   readonly value: V;
   readonly label: string;
@@ -35,6 +40,8 @@ export type ParamControl =
   | { type: 'timecode'; min: number; max: number | undefined }
   | { type: 'asset'; accept: MediaKind }
   | { type: 'fields' }
+  /** Points around a listener; `sources` names the inputs they belong to, in order. */
+  | { type: 'scene'; sources: readonly string[] }
   /** `provider` is a name, or `{ from }`: the parameter of the node that names it. */
   | { type: 'account'; provider: string | { from: string } };
 
@@ -202,6 +209,19 @@ export const Param = {
       default: null,
       connectable: null,
       control: { type: 'account', provider: o.provider },
+    };
+  },
+
+  /** Where the sources of sound stand around a listener: x and y from −1 to 1, y ahead. */
+  scene(o: BaseOptions<ScenePoint[]> & { sources: readonly string[] }): ParamDef<ScenePoint[]> {
+    const axis = z.number().min(-1).max(1);
+    return {
+      schema: z.array(z.object({ x: axis, y: axis })).length(o.sources.length),
+      label: o.label,
+      description: o.description,
+      default: o.default,
+      connectable: null,
+      control: { type: 'scene', sources: o.sources },
     };
   },
 

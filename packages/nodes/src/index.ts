@@ -9,11 +9,14 @@ export { describeCountry } from './value/country.ts';
 export { SOCIAL_FORMATS } from './value/social.ts';
 export * from './remotion/index.ts';
 export * from './project/index.ts';
+export * from './sfx/library.ts';
 import { GeminiSpeechNode } from './ai/gemini-speech.ts';
 import { FishSpeechNode, FishTranscribeNode } from './ai/fish-audio.ts';
 import { NanoBananaNode } from './ai/nano-banana.ts';
 import { TranslateNode } from './ai/translate.ts';
 import * as effects from './audio/effects.ts';
+import * as spatial from './audio/spatial.ts';
+import * as sfx from './sfx/index.ts';
 import * as audio from './audio/index.ts';
 import { VoiceMusicNode } from './audio/voice-music.ts';
 import * as color from './color/index.ts';
@@ -53,6 +56,9 @@ export const registry = createRegistry([
   TrimNode,
   ConcatNode,
   CrossfadeNode,
+  sfx.SoundLibraryNode,
+  spatial.DryVoiceNode,
+  spatial.StereoPositionNode,
   SpeedNode,
   FadeNode,
   transform.ResizeNode,

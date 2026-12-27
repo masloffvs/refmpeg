@@ -33,7 +33,7 @@ function source(video: MediaFile, track: MediaFile | undefined, allowed: number)
 }
 
 /** Loudness of the sound in windows of 50 ms. */
-async function loudness(ctx: ProcessingContext, sound: MediaFile): Promise<Level[]> {
+export async function loudness(ctx: ProcessingContext, sound: MediaFile): Promise<Level[]> {
   const report = ctx.tempFile('.txt');
   await ctx
     .ffmpeg()

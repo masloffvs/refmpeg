@@ -9,4 +9,5 @@
 scripts
 *.md
 **/.keystore
+packages/nodes/sfx
 ml

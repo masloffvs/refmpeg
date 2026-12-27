@@ -5,6 +5,7 @@ export * from './env.ts';
 export * from './invocation.ts';
 export * from './jobs.ts';
 export * from './keystore.ts';
+export * from './license.ts';
 export { KeyError, keyErrorFrom, refusalText } from './providers.ts';
 export { parseProxy, proxyExit, type Fetch } from './proxy.ts';
 export * from './redis.ts';
