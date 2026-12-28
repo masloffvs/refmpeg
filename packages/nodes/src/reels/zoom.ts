@@ -28,6 +28,8 @@ export interface Moment {
   fall: number;
   /** The face to come close to, in pixels of the frame; null is the middle, a little above centre. */
   face: { x: number; y: number } | null;
+  /** How much closer this one comes, when not as much as the others. */
+  amount?: number;
 }
 
 export const endOf = (moment: Moment) => moment.at + moment.rise + moment.hold + moment.fall;
@@ -58,7 +60,7 @@ export function zoomFilter(
     return `between(${t},${m.at.toFixed(3)},${(endOf(m) - 0.001).toFixed(3)})*if(lt(${t},${(m.at + m.rise).toFixed(3)}),`
       + `${rise},if(lt(${t},${(m.at + m.rise + m.hold).toFixed(3)}),1,${down}))`;
   };
-  const zoom = `(1+${amount.toFixed(3)}*max(0,${sum(moments.map(envelope))}))`;
+  const zoom = `(1+max(0,${sum(moments.map((m) => `${(m.amount ?? amount).toFixed(3)}*${envelope(m)}`))}))`;
   // Which face the camera looks at changes only between moments, when it shows the whole frame.
   const aim = (middle: number, of: (face: { x: number; y: number }) => number) =>
     sum([

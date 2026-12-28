@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
 import { readPack, writePack } from '../packages/infra/src/sound-pack.ts';
 import { targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
-import { CLIPS, defineModel, registry, SOUNDS, type ModelManifest } from '../packages/nodes/src/index.ts';
+import { CLIPS, defineModel, formatGraph, recipeSchema, registry, SOUNDS, type ModelManifest } from '../packages/nodes/src/index.ts';
 import type {
   AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, RunResultDTO,
   SystemDTO,
@@ -237,9 +237,12 @@ const WORDING = registry.all.filter((d) => ['text', 'logic'].includes(d.meta.cat
 /** Those that edit by themselves are exercised together, with what they cut up. */
 const EDITING = registry.all.filter((d) => ['video.jump-cut', 'video.montage', 'video.beat-cut', 'reels.face-zoom', 'reels.smart-zoom'].includes(d.id));
 
+/** So are those that make a short video out of nothing, or out of the shape of another. */
+const VIRAL = registry.all.filter((d) => ['reels.chat', 'reels.format', 'reels.retention'].includes(d.id));
+
 /** Those that run a model of their own have a scenario too: they are slow and need a person to look at. */
 const MODELS_AND_REELS = registry.all.filter((d) => ['vision', 'reels'].includes(d.meta.category)
-  || ['ai.transcribe-local', 'audio.voice-music'].includes(d.id)).filter((d) => !EDITING.includes(d));
+  || ['ai.transcribe-local', 'audio.voice-music'].includes(d.id)).filter((d) => !EDITING.includes(d) && !VIRAL.includes(d));
 
 /** A photo of a person that comes with a library the ML service installs: nothing is downloaded for the test. */
 async function portrait(): Promise<Uint8Array> {
@@ -330,6 +333,79 @@ async function editing(p: Project, mock: Mock | null) {
     check('smart zoom: without a face the video stays as it was', value('nobody', 'applied') === '0' && /лица/.test(value('nobody', 'report')) && near(long('nobody'), long('bare'), 0.05), state.nobody);
     check('smart zoom: without an accent in the music it does not apply', value('offbeat', 'applied') === '0' && /акцент/.test(value('offbeat', 'report')), state.offbeat);
     if (account) check('smart zoom: the model picks the moments', value('asked', 'applied') === '1', state.asked);
+  } finally {
+    if (account) await http('DELETE', `/keystore/${account}`, undefined, 204);
+  }
+}
+
+/** A chat that types itself, a check of what loses viewers and the shape of one reel filled with other clips. */
+async function viral(p: Project, mock: Mock | null) {
+  const run = crypto.randomUUID().slice(0, 8);
+  const solid = (name: string, color: string, seconds: number) =>
+    fixture(name, `-f lavfi -i "color=c=${color}:s=360x640:r=30:d=${seconds},${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`);
+  const person = await portrait();
+  const assets = await Promise.all([
+    // Three shots of two seconds each, with drums at 120 a minute.
+    await fixture('reference.mp4', `-f lavfi -i "color=c=0x801010:s=360x640:r=30:d=2,${mark}" -f lavfi -i "color=c=0x10A010:s=360x640:r=30:d=2" -f lavfi -i "color=c=0xE0E0E0:s=360x640:r=30:d=2" -f lavfi -i "aevalsrc=if(lt(mod(t\\,0.5)\\,0.05)\\,0.6*sin(2*PI*150*t)\\,0.002*sin(2*PI*900*t)):s=48000:d=6" -filter_complex "[0:v][1:v][2:v]concat=n=3:v=1[v]" -map "[v]" -map 3:a -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac`),
+    await solid('mine.mp4', '0x1020D0', 4),
+    await solid('other.mp4', '0xD0D010', 4),
+    new File([person as Uint8Array<ArrayBuffer>], 'person.jpg'),
+  ].map((source) => p.upload(source)));
+  const [reference, mine, other, photo] = assets.map((asset) => asset!.id);
+
+  const account = mock ? (await http<KeyAccountDTO>('POST', '/keystore', { provider: 'gemini', name: `e2e format ${run}` }, 201)).id : null;
+  try {
+    if (account) await http('POST', `/keystore/${account}/keys`, { key: `g-format-${crypto.randomUUID()}` }, 201);
+    const clips = { 'in:reference': 'reference.video', 'in:clip.1': 'mine.video', 'in:clip.2': 'other.video' };
+    const graph = build(
+      ['reference', 'source.video', { asset: reference }],
+      ['mine', 'source.video', { asset: mine }],
+      ['other', 'source.video', { asset: other }],
+      ['photo', 'source.image', { asset: photo }],
+      ['format', 'reels.format', { texts: 'ПЕРВЫЙ\nвторой' }, clips],
+      ['bare', 'reels.format', { zooms: false }, { 'in:reference': 'reference.video' }],
+      // A face that the camera really comes close to, to be found again.
+      ['still', 'adapter.image-to-video', { duration: 5 }, { 'in:image': 'photo.image' }],
+      ['lunged', 'reels.face-zoom', { at: '2', rise: 0.4, hold: 3, fall: 0, zoom: 45, easing: 'smooth' }, { 'in:video': 'still.video' }],
+      ['read', 'reels.format', { zooms: true }, { 'in:reference': 'lunged.video' }],
+      ['chat', 'reels.chat', { script: `Привет! 👀 ${run}\n> Здравствуй\nСмотри, что умею 🔥🇷🇺`, accent: '#FF0000', size: '720x1280', hold: 1 }],
+      ['dull', 'reels.retention', {}, { 'in:video': 'still.video' }],
+      ...(account
+        ? [
+            ['worded', 'reels.format', { account, zooms: false, texts: 'HELLO' }, clips] as Spec,
+            ['seen', 'reels.retention', { account }, { 'in:video': 'reference.video' }] as Spec,
+          ]
+        : []),
+    );
+    const covered = new Set(graph.nodes.map((node) => node.type));
+    check('viral: every new node is exercised', VIRAL.every((d) => covered.has(d.id)), VIRAL.filter((d) => !covered.has(d.id)).map((d) => d.id));
+    await p.save(graph);
+    const { state } = await p.run();
+    const out = (id: string, name = 'video') => media(state[id]?.outputs, name);
+    const value = (id: string, name: string) => {
+      const artifact = state[id]?.outputs?.[name];
+      return artifact && 'value' in artifact ? String(artifact.value) : '';
+    };
+    const long = (id: string) => out(id)?.info.duration ?? 0;
+    const dot = async (id: string, x: number, y: number, at: number) => (out(id)?.url ? pixel(out(id)!.url!, x, y, at) : []);
+
+    const [first, second, third] = [await dot('format', 30, 200, 1), await dot('format', 30, 200, 3), await dot('format', 30, 200, 5)];
+    check('format: the clips take turns in the shots of the reference', near(long('format'), 6, 0.2) && looks(first, [16, 32, 208]) && looks(second, [208, 208, 16]) && looks(third, [16, 32, 208]), [long('format'), first, second, third, state.format]);
+    check('format: the cuts and the tempo are told', /склеек: 2/.test(value('format', 'summary')) && /120 BPM/.test(value('format', 'summary')), value('format', 'summary'));
+    check('format: without clips there is only the recipe', !out('bare') && JSON.parse(value('bare', 'recipe') || '{}').shots?.length === 3, state.bare);
+    const lunge = JSON.parse(value('read', 'recipe') || '{}').shots?.[0]?.zoom;
+    check('format: a zoom onto a face is found again', !!lunge && near(lunge.at, 2, 0.5) && near(lunge.amount, 0.45, 0.2), [lunge, state.read]);
+
+    const bubble = await dot('chat', 672, 387, long('chat') - 0.2);
+    check('chat story: the messages appear with their sounds', long('chat') > 3 && out('chat')?.info.hasAudio && looks(bubble, [255, 0, 0]) && out('chat')?.info.width === 720, [long('chat'), bubble, state.chat]);
+    check('retention: a still and silent video is told so', Number(value('dull', 'problems')) >= 2 && /стоит на месте/.test(value('dull', 'report')) && /нет звука/.test(value('dull', 'report')) && !!out('dull', 'zones'), state.dull);
+    if (account) {
+      check('format: the words go where the reference had them', /Мест с текстом: 1/.test(value('worded', 'summary')), value('worded', 'summary') || state.worded);
+      check('retention: the words on the screen are read', !/нет текста/.test(value('seen', 'report')) && !!value('seen', 'report'), state.seen);
+    }
+    // The recipe unfolds into a project that the editor takes as it is.
+    await p.save(formatGraph(recipeSchema.parse(JSON.parse(value('bare', 'recipe')))));
+    check('format: the recipe unfolds into a project', true);
   } finally {
     if (account) await http('DELETE', `/keystore/${account}`, undefined, 204);
   }
@@ -660,6 +736,7 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['whoosh', 'video.crossfade', { duration: 0.5, sfx: 'hit-1', sfxGain: 0 }, { 'in:a': 'wall.video', 'in:b': 'wall.video' }],
     ['own', 'video.crossfade', { duration: 0.5 }, { 'in:a': 'trim.video', 'in:b': 'mute.video', 'in:sound': 'library.audio' }],
     ['library', 'source.sfx', { sound: 'riser-3' }],
+    ['designed', 'audio.sound-design', { moments: '1', clicks: '0.5' }, src],
     ['dry', 'audio.dry-voice', {}, { 'in:audio': 'audio.audio' }],
     ['placed', 'audio.stereo-position', { place: 'hall', scene: [{ x: -0.2, y: 0 }, { x: 0.3, y: 0.5 }, { x: 0, y: -0.5 }] }, { 'in:a': 'tone.audio', 'in:b': 'library.audio', 'in:c': 'audio.audio' }],
     ['left', 'audio.stereo-position', { place: 'field', scene: [{ x: -0.2, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }] }, { 'in:a': 'tone.audio' }],
@@ -723,7 +800,7 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   const covered = new Set(graph.nodes.map((node) => node.type));
   // Those that cost money have a scenario of their own.
   const local = registry.all.filter((definition) => definition.runtime !== 'remote' && definition.meta.category !== 'project'
-    && !MODELS_AND_REELS.includes(definition) && !WORDING.includes(definition) && !EDITING.includes(definition));
+    && !MODELS_AND_REELS.includes(definition) && !WORDING.includes(definition) && !EDITING.includes(definition) && !VIRAL.includes(definition));
   check('nodes: every registered node is exercised', local.every((d) => covered.has(d.id)), local.filter((d) => !covered.has(d.id)).map((d) => d.id));
   await p.save(graph);
   const { status, jobs, state } = await p.run();
@@ -837,6 +914,8 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   length('whoosh', 5.5);
   length('own', 4.5);
   length('library', 3.24, 'audio');
+  const designed = state.designed?.outputs?.sounds;
+  check('sound design: a riser, a hit and a click are placed', !!designed && 'value' in designed && Number(designed.value) >= 3, state.designed);
   length('dry', 4, 'audio');
   length('placed', 4, 'audio');
   const sides = await samples('left', 'audio', 2);
@@ -1565,6 +1644,7 @@ await Promise.all([
   scenario('remotion', (p) => remotion(p)),
   scenario('vision', (p) => visionAndReels(p)),
   scenario('editing', (p) => editing(p, mock)),
+  scenario('viral', (p) => viral(p, mock)),
   scenario('text', (p) => wording(p)),
   scenario('calls', (p) => calls(p, clip!, tone!)),
   ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock))] : []),

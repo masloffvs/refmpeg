@@ -3,6 +3,7 @@
 FROM python:3.12-slim-bookworm
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libegl1 libgl1 libgles2 libglib2.0-0 \
+    fonts-inter fonts-noto-color-emoji libfribidi0 \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt .

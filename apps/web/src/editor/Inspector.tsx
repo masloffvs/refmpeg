@@ -9,6 +9,7 @@ import { Button, Icon, IconButton } from '../ui/controls.tsx';
 import { CallHelp } from './CallHelp.tsx';
 import { ParamControl } from './ParamControl.tsx';
 import { Player, type MediaDTO } from './Preview.tsx';
+import { UnfoldRecipe } from './UnfoldRecipe.tsx';
 
 export function Inspector({ projectId, projectName }: { projectId: string; projectName: string }) {
   const node = useEditor((state) => {
@@ -28,7 +29,10 @@ export function Inspector({ projectId, projectName }: { projectId: string; proje
   const order = Object.keys(definition.outputs);
   const outputs = Object.entries(state?.outputs ?? {}).sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
   const files = outputs.filter((entry): entry is [string, MediaDTO] => isMediaKind(entry[1].kind));
-  const texts = outputs.flatMap(([name, artifact]) => (artifact.kind === 'string' && artifact.value ? [[name, artifact.value] as const] : []));
+  const strings = outputs.flatMap(([name, artifact]) => (artifact.kind === 'string' && artifact.value ? [[name, artifact.value] as const] : []));
+  // The recipe is for the machine: it is offered as a button instead.
+  const recipe = node.data.type === 'reels.format' ? strings.find(([name]) => name === 'recipe')?.[1] : undefined;
+  const texts = strings.filter(([name]) => !(recipe && name === 'recipe'));
   // Read here: the compiler lifts `state!.inputHash` out of a closure into the render, where there may be no state.
   const inputHash = state?.inputHash;
   const download = (output: string) =>
@@ -71,6 +75,7 @@ export function Inspector({ projectId, projectName }: { projectId: string; proje
               </p>
             </div>
           ))}
+        {recipe && <UnfoldRecipe recipe={String(recipe)} projectName={projectName} />}
         {issues && (
           <ul className="flex flex-col gap-1 rounded-2xl bg-surface-container-high px-4 py-3 text-small text-on-surface-variant">
             {issues.map((issue) => (

@@ -57,9 +57,9 @@ export interface ProjectRender {
   size: { width: number | null; height: number | null; fps: number | null; duration: number | null };
 }
 
-/** One run of a model in the ML service. */
+/** One run of a model, or of a drawing, in the ML service. */
 export interface MlTask {
-  task: 'background' | 'track' | 'reframe' | 'transcribe';
+  task: 'background' | 'track' | 'reframe' | 'transcribe' | 'chat';
   /** The files it works on, by their role. */
   inputs: Record<string, MediaFile>;
   options: Record<string, unknown>;

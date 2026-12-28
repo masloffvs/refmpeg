@@ -25,7 +25,7 @@ const look = {
 };
 
 /** Looks at the second or so where the camera lunges and says where the face is. */
-async function faceAt(ctx: ProcessingContext, video: MediaFile, moment: { at: number; rise: number }, progress: [number, number]) {
+export async function faceAt(ctx: ProcessingContext, video: MediaFile, moment: { at: number; rise: number }, progress: [number, number]) {
   const fps = video.info.fps ?? 30;
   const width = even(video.info.width ?? 1920);
   const height = even(video.info.height ?? 1080);

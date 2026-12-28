@@ -344,6 +344,11 @@ Bun.serve({
         say({ event: 'submit', provider: 'gemini', model, input: { system_instruction, text: input[0].text } });
         return json({ steps: [{ type: 'model_output', content: [{ type: 'text', text: topics }] }] });
       }
+      // Asked to read the words on frames, it sees one title on the first of them.
+      if (/overlay text/.test(system_instruction ?? '')) {
+        say({ event: 'submit', provider: 'gemini', model, input: { system_instruction, text: input[0].text } });
+        return json({ steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify({ frames: [{ n: 1, text: 'HOOK', place: 'top' }] }) }] }] });
+      }
       // Asked for the moments that matter, the last sentence is the one.
       if (/Pick at most \d+ moments/.test(system_instruction ?? '')) {
         say({ event: 'submit', provider: 'gemini', model, input: { system_instruction, text: input[0].text } });

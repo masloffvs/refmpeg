@@ -10,6 +10,8 @@ export { SOCIAL_FORMATS } from './value/social.ts';
 export * from './remotion/index.ts';
 export * from './project/index.ts';
 export * from './sfx/library.ts';
+export { formatGraph } from './reels/format-graph.ts';
+export { recipeSchema } from './reels/format.ts';
 export * from './transitions/library.ts';
 import { GeminiSpeechNode } from './ai/gemini-speech.ts';
 import { FishSpeechNode, FishTranscribeNode } from './ai/fish-audio.ts';
@@ -21,6 +23,10 @@ import { BeatCutNode } from './editing/beat-cut.ts';
 import { JumpCutNode } from './editing/jump-cut.ts';
 import { MontageNode } from './editing/montage.ts';
 import { FaceZoomNode, SmartZoomNode } from './reels/zoom-nodes.ts';
+import { ChatStoryNode } from './reels/chat.ts';
+import { FormatNode } from './reels/format.ts';
+import { RetentionNode } from './reels/retention.ts';
+import { SoundDesignNode } from './sfx/design.ts';
 import * as spatial from './audio/spatial.ts';
 import * as sfx from './sfx/index.ts';
 import * as audio from './audio/index.ts';
@@ -68,6 +74,10 @@ export const registry = createRegistry([
   BeatCutNode,
   FaceZoomNode,
   SmartZoomNode,
+  ChatStoryNode,
+  FormatNode,
+  RetentionNode,
+  SoundDesignNode,
   sfx.SoundLibraryNode,
   spatial.DryVoiceNode,
   spatial.StereoPositionNode,

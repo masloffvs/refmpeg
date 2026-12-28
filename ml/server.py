@@ -10,12 +10,13 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import background
+import chat
 import speech
 import track
 from frames import TaskError
 
 WORK = os.environ.get('WORK_DIR', '/work')
-TASKS = {'background': background.run, 'track': track.track, 'reframe': track.reframe, 'transcribe': speech.transcribe}
+TASKS = {'background': background.run, 'track': track.track, 'reframe': track.reframe, 'transcribe': speech.transcribe, 'chat': chat.run}
 NAME = re.compile(r'^[a-z][a-z0-9_]*(\.[a-z0-9]{1,8})?$', re.I)
 
 jobs = {}

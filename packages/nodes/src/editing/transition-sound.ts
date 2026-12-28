@@ -39,10 +39,10 @@ export async function transitionSound(
 }
 
 /** The chain that lays a sound over `at` seconds so that its hit lands there. */
-export function hitChain(input: number, at: number, hit: number, gain: number): string {
+export function hitChain(input: number, at: number, hit: number, gain: number, label = 'fx'): string {
   const start = at - hit;
   const place = start >= 0 ? `adelay=${Math.round(start * 1000)}:all=1` : `atrim=start=${(-start).toFixed(3)},asetpts=PTS-STARTPTS`;
-  return `[${input}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${gain}dB,${place}[fx]`;
+  return `[${input}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${gain}dB,${place}[${label}]`;
 }
 
 /** Lays the effect from input `input` over `[from]`, giving `[a]`. */
