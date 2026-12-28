@@ -42,6 +42,8 @@ export type ParamControl =
   | { type: 'fields' }
   /** Points around a listener; `sources` names the inputs they belong to, in order. */
   | { type: 'scene'; sources: readonly string[] }
+  /** A point of the frame of input `sampleFrom`, in percent; `partner` holds the other end of a line. */
+  | { type: 'point'; sampleFrom: string; partner?: string }
   /** `provider` is a name, or `{ from }`: the parameter of the node that names it. */
   /** An optional one lets the node run without a paying account. */
   | { type: 'account'; provider: string | { from: string }; optional?: boolean };
@@ -223,6 +225,19 @@ export const Param = {
       default: o.default,
       connectable: null,
       control: { type: 'scene', sources: o.sources },
+    };
+  },
+
+  /** A place in the frame, clicked in the inspector. Both numbers are percent of the frame. */
+  point(o: BaseOptions<ScenePoint> & { sampleFrom: string; partner?: string }): ParamDef<ScenePoint> {
+    const axis = z.number().min(0).max(100);
+    return {
+      schema: z.object({ x: axis, y: axis }),
+      label: o.label,
+      description: o.description,
+      default: o.default,
+      connectable: null,
+      control: { type: 'point', sampleFrom: o.sampleFrom, ...(o.partner ? { partner: o.partner } : {}) },
     };
   },
 

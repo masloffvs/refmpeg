@@ -7,6 +7,7 @@ import { upload } from '../store/session.ts';
 import { cx, Icon, Switch } from '../ui/controls.tsx';
 import { FieldsControl } from './FieldsControl.tsx';
 import { FrameSampler } from './Preview.tsx';
+import { PointControl } from './PointControl.tsx';
 import { SceneControl } from './SceneControl.tsx';
 
 const FIELD =
@@ -145,6 +146,8 @@ function Control({ id, nodeId, param, value, invalid, onChange }: {
       );
     case 'fields':
       return <FieldsControl value={value as Field[]} onChange={onChange} />;
+    case 'point':
+      return <PointControl nodeId={nodeId} sampleFrom={control.sampleFrom} partner={control.partner} value={value as ScenePoint} onChange={onChange} />;
     case 'scene':
       return <SceneControl nodeId={nodeId} sources={control.sources} value={value as ScenePoint[]} onChange={onChange} />;
     case 'boolean':

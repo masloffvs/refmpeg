@@ -238,7 +238,7 @@ const WORDING = registry.all.filter((d) => ['text', 'logic'].includes(d.meta.cat
 const EDITING = registry.all.filter((d) => ['video.jump-cut', 'video.montage', 'video.beat-cut', 'reels.face-zoom', 'reels.smart-zoom'].includes(d.id));
 
 /** So are those that make a short video out of nothing, or out of the shape of another. */
-const VIRAL = registry.all.filter((d) => ['reels.chat', 'reels.format', 'reels.retention'].includes(d.id));
+const VIRAL = registry.all.filter((d) => ['reels.chat', 'reels.format', 'reels.retention', 'composite.banner', 'composite.beat-zoom', 'video.point-zoom', 'composite.pencil', 'composite.click'].includes(d.id));
 
 /** Those that run a model of their own have a scenario too: they are slow and need a person to look at. */
 const MODELS_AND_REELS = registry.all.filter((d) => ['vision', 'reels'].includes(d.meta.category)
@@ -350,8 +350,14 @@ async function viral(p: Project, mock: Mock | null) {
     await solid('mine.mp4', '0x1020D0', 4),
     await solid('other.mp4', '0xD0D010', 4),
     new File([person as Uint8Array<ArrayBuffer>], 'person.jpg'),
+    // A yellow bar for a banner, and a green disc on nothing with a thump every half second to pulse it.
+    await fixture('banner.png', `-f lavfi -i "color=c=0xF0E020:s=600x120,format=rgba,${mark}" -frames:v 1`),
+    await fixture('disc.png', `-f lavfi -i "color=c=0x20E040:s=400x400,format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*lt(hypot(X-200,Y-200),200)',${mark}" -frames:v 1`),
+    await fixture('thumps.wav', `-f lavfi -i "aevalsrc=if(lt(mod(t\\,0.5)\\,0.05)\\,0.6*sin(2*PI*150*t)\\,0.002*sin(2*PI*900*t)):s=48000:d=4.${Math.floor(Math.random() * 900)}"`),
+    // A red square at three quarters of the width, for a zoom to find.
+    await fixture('spot.mp4', `-f lavfi -i "color=c=0x1020D0:s=360x640:r=30:d=3,drawbox=x=250:y=172:w=40:h=40:color=0xF01010:t=fill,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`),
   ].map((source) => p.upload(source)));
-  const [reference, mine, other, photo] = assets.map((asset) => asset!.id);
+  const [reference, mine, other, photo, bar, disc, thumps, spot] = assets.map((asset) => asset!.id);
 
   const account = mock ? (await http<KeyAccountDTO>('POST', '/keystore', { provider: 'gemini', name: `e2e format ${run}` }, 201)).id : null;
   try {
@@ -370,6 +376,18 @@ async function viral(p: Project, mock: Mock | null) {
       ['read', 'reels.format', { zooms: true }, { 'in:reference': 'lunged.video' }],
       ['chat', 'reels.chat', { script: `Привет! 👀 ${run}\n> Здравствуй\nСмотри, что умею 🔥🇷🇺`, accent: '#FF0000', size: '720x1280', hold: 1 }],
       ['dull', 'reels.retention', {}, { 'in:video': 'still.video' }],
+      ['bar', 'source.image', { asset: bar }],
+      ['disc', 'source.image', { asset: disc }],
+      ['thumps', 'source.audio', { asset: thumps }],
+      ['ad', 'composite.banner', { at: 1, duration: 2, margin: 10, width: 80, animation: 'slide' }, { 'in:video': 'mine.video', 'in:banner': 'bar.image' }],
+      ['pulsing', 'composite.beat-zoom', { fps: '60', size: '720x1280', scale: 50, zoom: 60, seconds: 3, shape: 'alternate' }, { 'in:image': 'disc.image', 'in:audio': 'thumps.audio' }],
+      ['laid', 'composite.overlay', { anchor: 'center', scale: 100, margin: 0 }, { 'in:base': 'mine.video', 'in:layer': 'pulsing.video' }],
+      // The same laid back over a video: only the disc covers it.
+      ['popped', 'composite.banner', { at: 0, duration: 0, margin: 30, width: 100, animation: 'pop', idle: 'pulse' }, { 'in:video': 'mine.video', 'in:banner': 'pulsing.video' }],
+      ['spot', 'source.video', { asset: spot }],
+      ['closer', 'video.point-zoom', { point: { x: 75, y: 30 }, zoom: 100, duration: 2 }, { 'in:video': 'spot.video' }],
+      ['lined', 'composite.pencil', { from: { x: 25, y: 60 }, to: { x: 75, y: 60 }, mark: 'marker', color: '#FFE000', thickness: 2, at: 1.5 }, { 'in:video': 'mine.video' }],
+      ['clicked', 'composite.click', { point: { x: 50, y: 50 }, at: 1.5, size: 20, stay: 0 }, { 'in:video': 'mine.video' }],
       ...(account
         ? [
             ['worded', 'reels.format', { account, zooms: false, texts: 'HELLO' }, clips] as Spec,
@@ -403,6 +421,28 @@ async function viral(p: Project, mock: Mock | null) {
       check('format: the words go where the reference had them', /Мест с текстом: 1/.test(value('worded', 'summary')), value('worded', 'summary') || state.worded);
       check('retention: the words on the screen are read', !/нет текста/.test(value('seen', 'report')) && !!value('seen', 'report'), state.seen);
     }
+    // Below the middle of a 360×640 frame the bar sits 64 px from the edge; its middle is at y = 547.
+    const [early, shown, late] = [await dot('ad', 100, 547, 0.5), await dot('ad', 100, 547, 2), await dot('ad', 100, 547, 3.5)];
+    check('banner: it comes, stays and leaves', looks(early, [16, 32, 208]) && looks(shown, [240, 224, 32]) && looks(late, [16, 32, 208]) && near(long('ad'), 4, 0.1), [early, shown, late, state.ad]);
+    const pulsing = out('pulsing')?.info;
+    check('beat zoom: a transparent video at 60 frames a second', pulsing?.videoCodec === 'prores' && !!pulsing.pixelFormat?.startsWith('yuva') && Math.round(pulsing.fps ?? 0) === 60 && pulsing.hasAudio && near(pulsing.duration ?? 0, 3, 0.1) && near(Number(value('pulsing', 'tempo')), 120, 3), [pulsing, state.pulsing]);
+    // The disc is 360 px wide at rest and 576 at its closest: a point 220 px from the middle is bare, then covered.
+    const [corner, rest, close] = [await dot('pulsing', 20, 20, 1), await dot('pulsing', 140, 640, 0.1), await dot('pulsing', 140, 640, 0.6)];
+    check('beat zoom: the picture grows on the beat and nothing is behind it', corner[3] === 0 && rest[3] === 0 && (close[3] ?? 0) > 200 && looks(close, [32, 224, 64]), [corner, rest, close]);
+    const [around, middle] = [await dot('laid', 20, 40, 1), await dot('laid', 180, 320, 1)];
+    check('beat zoom: laid over a video by Overlay, only the picture covers it', looks(around, [16, 32, 208]) && looks(middle, [32, 224, 64]), [around, middle, state.laid]);
+    check('banner: a transparent clip lets the video show around it', looks(await dot('popped', 20, 40, 1), [16, 32, 208]), [await dot('popped', 20, 40, 1), state.popped]);
+
+    // The square starts at (270, 192); twice as close, it is twice as large and in the middle of the frame.
+    const zoomed = [await dot('closer', 270, 192, 0), await dot('closer', 180, 320, 0), await dot('closer', 180, 320, 2.8), await dot('closer', 210, 350, 2.8)];
+    check('point zoom: it comes slowly to the spot it was given', looks(zoomed[0]!, [240, 16, 16]) && looks(zoomed[1]!, [16, 32, 208]) && looks(zoomed[2]!, [240, 16, 16]) && looks(zoomed[3]!, [240, 16, 16]) && near(long('closer'), 3, 0.1), [zoomed, state.closer]);
+    // The line runs across at y = 384, from x = 90 to 270; the marker is half transparent.
+    const lined = [await dot('lined', 180, 384, 1), await dot('lined', 180, 384, 3.5), await dot('lined', 180, 450, 3.5), await dot('lined', 320, 384, 3.5)];
+    check('pencil: the line appears when told and stays where it was put', looks(lined[0]!, [16, 32, 208]) && looks(lined[1]!, [128, 122, 110]) && looks(lined[2]!, [16, 32, 208]) && looks(lined[3]!, [16, 32, 208]) && out('lined')?.info.hasAudio && near(long('lined'), 4, 0.1), [lined, state.lined]);
+    // The arrow is 72 px tall with its tip on the middle of the frame: (192, 350) is inside it.
+    const clicked = [await dot('clicked', 192, 350, 0.2), await dot('clicked', 192, 350, 3)];
+    check('cursor click: the arrow arrives at the spot with its sound', looks(clicked[0]!, [16, 32, 208]) && looks(clicked[1]!, [255, 255, 255]) && out('clicked')?.info.hasAudio && near(long('clicked'), 4, 0.1), [clicked, state.clicked]);
+
     // The recipe unfolds into a project that the editor takes as it is.
     await p.save(formatGraph(recipeSchema.parse(JSON.parse(value('bare', 'recipe')))));
     check('format: the recipe unfolds into a project', true);
@@ -729,6 +769,9 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['label', 'adapter.number-to-text', { template: '{value} px' }, { 'in:number': 'info.width' }],
     ['trim', 'video.trim', { start: 1, end: 3 }, src],
     ['copy', 'video.trim', { start: 0, end: 2, accurate: false }, src],
+    // Where to cut may come by wires: from 2 s to the end of the video, and up to the length of another one.
+    ['tail', 'video.trim', { end: 0 }, { 'in:video': 'src.video', 'param:start': 'two.value' }],
+    ['upto', 'video.trim', { start: 0.5 }, { 'in:video': 'src.video', 'param:end': 'info.duration' }],
     ['concat', 'video.concat', {}, { 'in:a': 'src.video', 'in:b': 'mute.video', 'in:c': 'trim.video' }],
     ['reel', 'video.concat', { fit: 'cover' }, { 'in:a': 'trim.video', 'in:b': 'copy.video', 'in:c': 'mute.video', 'in:d': 'trim.video', 'in:f': 'src.video' }],
     ['playlist', 'audio.sequence', {}, { 'in:a': 'tone.audio', 'in:b': 'audio.audio', 'in:c': 'tone.audio', 'in:d': 'volume.audio', 'in:e': 'audio.audio' }],
@@ -828,6 +871,8 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   const size = (id: string, w: number, h: number) =>
     check(`nodes: ${id} is ${w}×${h}`, out(id)?.width === w && out(id)?.height === h, out(id));
   length('trim', 2);
+  length('tail', 2);
+  length('upto', 1.5);
   length('concat', 4 + 3 + 2);
   length('reel', 2 + 2 + 3 + 2 + 4);
   length('playlist', 3 + 4 + 3 + 4 + 4, 'audio');

@@ -59,7 +59,7 @@ export interface ProjectRender {
 
 /** One run of a model, or of a drawing, in the ML service. */
 export interface MlTask {
-  task: 'background' | 'track' | 'reframe' | 'transcribe' | 'chat';
+  task: 'background' | 'track' | 'reframe' | 'transcribe' | 'chat' | 'mark';
   /** The files it works on, by their role. */
   inputs: Record<string, MediaFile>;
   options: Record<string, unknown>;

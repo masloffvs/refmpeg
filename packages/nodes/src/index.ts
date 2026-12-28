@@ -27,6 +27,10 @@ import { ChatStoryNode } from './reels/chat.ts';
 import { FormatNode } from './reels/format.ts';
 import { RetentionNode } from './reels/retention.ts';
 import { SoundDesignNode } from './sfx/design.ts';
+import { BannerNode } from './composite/banner.ts';
+import { BeatZoomNode } from './composite/beat-zoom.ts';
+import { ClickNode, PencilNode } from './composite/mark.ts';
+import { PointZoomNode } from './editing/point-zoom.ts';
 import * as spatial from './audio/spatial.ts';
 import * as sfx from './sfx/index.ts';
 import * as audio from './audio/index.ts';
@@ -78,6 +82,11 @@ export const registry = createRegistry([
   FormatNode,
   RetentionNode,
   SoundDesignNode,
+  BannerNode,
+  BeatZoomNode,
+  PointZoomNode,
+  PencilNode,
+  ClickNode,
   sfx.SoundLibraryNode,
   spatial.DryVoiceNode,
   spatial.StereoPositionNode,

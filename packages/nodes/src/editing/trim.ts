@@ -1,4 +1,4 @@
-import { defineNode, Param, Port } from '@remppeg/node-sdk';
+import { defineNode, NodeError, Param, Port } from '@remppeg/node-sdk';
 
 export const TrimNode = defineNode({
   id: 'video.trim',
@@ -15,20 +15,20 @@ export const TrimNode = defineNode({
     video: Port.video({ label: 'Trimmed' }),
   },
   params: {
-    start: Param.number({ label: 'Start (sec)', default: 0, min: 0, step: 0.1 }),
-    end: Param.number({ label: 'End (sec)', default: 5, min: 0.1, step: 0.1 }),
+    start: Param.number({ label: 'Start (sec)', default: 0, min: 0, step: 0.1, connectable: true }),
+    end: Param.number({ label: 'End (sec)', default: 5, min: 0, step: 0.1, connectable: true, description: '0 — до конца ролика' }),
     accurate: Param.boolean({ label: 'Frame-accurate re-encode', default: true }),
   },
-  validate: ({ start, end }) => (end > start ? null : 'End должен быть больше Start'),
+  // Also run with the values that came by wires, just before processing.
+  validate: ({ start, end }) => (end === 0 || end > start ? null : 'End должен быть больше Start'),
   async processing({ inputs, params, ctx }) {
+    const total = inputs.video.info.duration;
+    if (total && params.start >= total) throw new NodeError(`Ролик длится ${total.toFixed(1)} с: начинать обрезку негде`);
     const outPath = ctx.tempFile('.mp4');
-    await ctx
-      .ffmpeg()
-      .input(inputs.video.path)
-      .setStartTime(params.start)
-      .setDuration(params.end - params.start)
-      .output(outPath, { reencode: params.accurate })
-      .run();
+    const command = ctx.ffmpeg().input(inputs.video.path).setStartTime(params.start);
+    if (params.end > 0) command.setDuration(params.end - params.start);
+    else if (total) command.expectDuration(total - params.start);
+    await command.output(outPath, { reencode: params.accurate }).run();
     return { video: outPath };
   },
 });

@@ -11,12 +11,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import background
 import chat
+import mark
 import speech
 import track
 from frames import TaskError
 
 WORK = os.environ.get('WORK_DIR', '/work')
-TASKS = {'background': background.run, 'track': track.track, 'reframe': track.reframe, 'transcribe': speech.transcribe, 'chat': chat.run}
+TASKS = {'background': background.run, 'track': track.track, 'reframe': track.reframe, 'transcribe': speech.transcribe, 'chat': chat.run, 'mark': mark.run}
 NAME = re.compile(r'^[a-z][a-z0-9_]*(\.[a-z0-9]{1,8})?$', re.I)
 
 jobs = {}
