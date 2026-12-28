@@ -17,6 +17,10 @@ import { NanoBananaNode } from './ai/nano-banana.ts';
 import { TranslateNode } from './ai/translate.ts';
 import * as effects from './audio/effects.ts';
 import { FxTransitionNode } from './transitions/index.ts';
+import { BeatCutNode } from './editing/beat-cut.ts';
+import { JumpCutNode } from './editing/jump-cut.ts';
+import { MontageNode } from './editing/montage.ts';
+import { FaceZoomNode, SmartZoomNode } from './reels/zoom-nodes.ts';
 import * as spatial from './audio/spatial.ts';
 import * as sfx from './sfx/index.ts';
 import * as audio from './audio/index.ts';
@@ -59,6 +63,11 @@ export const registry = createRegistry([
   ConcatNode,
   CrossfadeNode,
   FxTransitionNode,
+  JumpCutNode,
+  MontageNode,
+  BeatCutNode,
+  FaceZoomNode,
+  SmartZoomNode,
   sfx.SoundLibraryNode,
   spatial.DryVoiceNode,
   spatial.StereoPositionNode,

@@ -270,7 +270,7 @@ export function nodeIssues(registry: NodeRegistry, graph: Graph, node: GraphNode
       valid = false;
       continue;
     }
-    if (param.control.type === 'account' && value === null) {
+    if (param.control.type === 'account' && !param.control.optional && value === null) {
       messages.push('Выберите аккаунт, который платит за запрос');
       valid = false;
       continue;

@@ -388,7 +388,8 @@ function insertNode(type: string, position: XYPosition, params: Record<string, u
   const definition = registry.get(type)!;
   const payer = definition.params.account?.control;
   const chosen = { ...definition.defaults, ...params };
-  const account = payer?.type === 'account'
+  // Where an account is optional nothing is picked: paying is the user's choice.
+  const account = payer?.type === 'account' && !payer.optional
     ? { account: defaultAccount(typeof payer.provider === 'string' ? payer.provider : String(chosen[payer.provider.from])) }
     : {};
   const node = toFlowNode({ id: newId(), type, position, params: { ...definition.defaults, ...account, ...params } });

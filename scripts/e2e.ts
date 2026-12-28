@@ -234,9 +234,12 @@ async function remotion(p: Project) {
 const WORDING = registry.all.filter((d) => ['text', 'logic'].includes(d.meta.category)
   || ['source.color', 'value.social-size', 'value.country'].includes(d.id));
 
+/** Those that edit by themselves are exercised together, with what they cut up. */
+const EDITING = registry.all.filter((d) => ['video.jump-cut', 'video.montage', 'video.beat-cut', 'reels.face-zoom', 'reels.smart-zoom'].includes(d.id));
+
 /** Those that run a model of their own have a scenario too: they are slow and need a person to look at. */
 const MODELS_AND_REELS = registry.all.filter((d) => ['vision', 'reels'].includes(d.meta.category)
-  || ['ai.transcribe-local', 'audio.voice-music'].includes(d.id));
+  || ['ai.transcribe-local', 'audio.voice-music'].includes(d.id)).filter((d) => !EDITING.includes(d));
 
 /** A photo of a person that comes with a library the ML service installs: nothing is downloaded for the test. */
 async function portrait(): Promise<Uint8Array> {
@@ -246,6 +249,90 @@ async function portrait(): Promise<Uint8Array> {
   const bytes = new Uint8Array(await new Response(process.stdout).arrayBuffer());
   if (await process.exited) throw new Error(await new Response(process.stderr).text());
   return bytes;
+}
+
+/** Editing by itself: pauses cut out, a montage, cuts on the beat and the camera lunging at a face. */
+async function editing(p: Project, mock: Mock | null) {
+  const run = crypto.randomUUID().slice(0, 8);
+  const solid = (name: string, color: string) =>
+    fixture(name, `-f lavfi -i "color=c=${color}:s=320x240:r=30:d=2,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`);
+  const sentences = 'Hello and welcome. Today we cook some rice. This is the most important secret, never forget it!';
+  const person = await portrait();
+  const assets = await Promise.all([
+    // Two seconds of sound, two of silence, two of sound.
+    await fixture('pauses.mp4', `-f lavfi -i "testsrc2=s=320x240:r=30:d=6,${mark}" -f lavfi -i "aevalsrc=0.4*sin(2*PI*440*t)*not(between(t\\,2\\,4)):s=48000:d=6" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac`),
+    await solid('one.mp4', '0xD02010'),
+    await solid('two.mp4', '0x10C020'),
+    await solid('three.mp4', '0x1020D0'),
+    // A thump every half second: 120 beats a minute.
+    await fixture('drums.wav', `-f lavfi -i "aevalsrc=if(lt(mod(t+0.3\\,0.5)\\,0.05)\\,0.6*sin(2*PI*150*t)\\,0.002*sin(2*PI*900*t)):s=48000:d=6.${Math.floor(Math.random() * 900)}"`),
+    await fixture('flat.wav', `-f lavfi -i "sine=f=300:d=12" -af volume=0.${1 + Math.floor(Math.random() * 8999)}`),
+    await fixture('said.wav', `-f lavfi -i "flite=text='${sentences}':voice=slt" -af volume=0.9${Math.floor(Math.random() * 9000)} -ar 48000`),
+    // A white square in the middle of the upper part, where the camera aims without a face.
+    await fixture('square.mp4', `-f lavfi -i "color=c=black:s=320x240:r=30:d=4,drawbox=x=140:y=80:w=40:h=40:t=fill:color=white,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`),
+    new File([person as Uint8Array<ArrayBuffer>], 'person.jpg'),
+  ].map((source) => p.upload(source)));
+  const [pauses, one, two, three, drums, flat, said, square, photo] = assets.map((asset) => asset!.id);
+
+  const account = mock ? (await http<KeyAccountDTO>('POST', '/keystore', { provider: 'gemini', name: `e2e zoom ${run}` }, 201)).id : null;
+  try {
+    if (account) await http('POST', `/keystore/${account}/keys`, { key: `g-zoom-${crypto.randomUUID()}` }, 201);
+    const speaker = { 'in:video': 'face.video' };
+    const graph = build(
+      ['pauses', 'source.video', { asset: pauses }],
+      ['one', 'source.video', { asset: one }],
+      ['two', 'source.video', { asset: two }],
+      ['three', 'source.video', { asset: three }],
+      ['drums', 'source.audio', { asset: drums }],
+      ['flat', 'source.audio', { asset: flat }],
+      ['said', 'source.audio', { asset: said }],
+      ['square', 'source.video', { asset: square }],
+      ['photo', 'source.image', { asset: photo }],
+      // Somebody in the picture who says those sentences.
+      ['info', 'value.media-info', {}, { 'in:media': 'said.audio' }],
+      ['shown', 'adapter.image-to-video', {}, { 'in:image': 'photo.image', 'param:duration': 'info.duration' }],
+      ['face', 'audio.attach', {}, { 'in:video': 'shown.video', 'in:audio': 'said.audio' }],
+      ['bare', 'audio.attach', {}, { 'in:video': 'square.video', 'in:audio': 'said.audio' }],
+
+      ['cut', 'video.jump-cut', {}, { 'in:video': 'pauses.video' }],
+      ['film', 'video.montage', { order: '3 1', duration: 0.5 }, { 'in:a': 'one.video', 'in:b': 'two.video', 'in:c': 'three.video', 'in:music': 'flat.audio' }],
+      ['beat', 'video.beat-cut', { every: '2', seconds: 4 }, { 'in:music': 'drums.audio', 'in:clip.1': 'one.video', 'in:clip.2': 'three.video' }],
+      ['lunge', 'reels.face-zoom', { at: '1', follow: 'center', zoom: 100, rise: 0.2, hold: 1, fall: 0.2 }, { 'in:video': 'square.video' }],
+      ['close', 'reels.face-zoom', { at: '1', zoom: 60 }, speaker],
+      ['smart', 'reels.smart-zoom', { language: 'en' }, speaker],
+      ['nobody', 'reels.smart-zoom', { language: 'en', most: 2 }, { 'in:video': 'bare.video' }],
+      ['offbeat', 'reels.smart-zoom', { language: 'en', most: 1 }, { 'in:video': 'face.video', 'in:music': 'flat.audio' }],
+      ...(account ? [['asked', 'reels.smart-zoom', { account, language: 'en' }, speaker] as Spec] : []),
+    );
+    const covered = new Set(graph.nodes.map((node) => node.type));
+    check('editing: every node that edits is exercised', EDITING.every((d) => covered.has(d.id)), EDITING.filter((d) => !covered.has(d.id)).map((d) => d.id));
+    await p.save(graph);
+    const { state } = await p.run();
+    const out = (id: string, name = 'video') => media(state[id]?.outputs, name);
+    const value = (id: string, name: string) => {
+      const artifact = state[id]?.outputs?.[name];
+      return artifact && 'value' in artifact ? String(artifact.value) : '';
+    };
+    const long = (id: string) => out(id)?.info.duration ?? 0;
+    const dot = async (id: string, x: number, y: number, at: number) => (out(id)?.url ? pixel(out(id)!.url!, x, y, at) : []);
+
+    check('jump cut: the pause is cut out', near(long('cut'), 4.16, 0.25) && near(Number(value('cut', 'removed')), 1.84, 0.25), [long('cut'), state.cut]);
+    // Three clips of 2 s and two transitions of half a second.
+    check('montage: the clips follow each other in the asked order', near(long('film'), 5, 0.1) && looks(await dot('film', 200, 120, 0.5), [16, 32, 208]) && looks(await dot('film', 200, 120, 2.5), [208, 32, 16]) && looks(await dot('film', 200, 120, 4.5), [16, 192, 32]), [long('film'), state.film]);
+    check('montage: the music lies under it', out('film')?.info.hasAudio, state.film);
+    check('beat cut: the tempo of the drums is found', near(Number(value('beat', 'tempo')), 120, 3), state.beat);
+    // Beats come at 0.2, 0.7, 1.2 s: with a cut on every second one the clips change at 0.2, 1.2, 2.2 s.
+    check('beat cut: the clips change on the beats', near(long('beat'), 4, 0.1) && looks(await dot('beat', 200, 120, 0.7), [16, 32, 208]) && looks(await dot('beat', 200, 120, 1.7), [208, 32, 16]), [long('beat'), await dot('beat', 200, 120, 0.7), await dot('beat', 200, 120, 1.7)]);
+    const [before, during, after] = [await dot('lunge', 128, 100, 0.5), await dot('lunge', 128, 100, 1.8), await dot('lunge', 128, 100, 3)];
+    check('zoom: the camera lunges and comes back', looks(before, [0, 0, 0]) && looks(during, [255, 255, 255]) && looks(after, [0, 0, 0]) && near(long('lunge'), 4, 0.1), [before, during, after, state.lunge]);
+    check('zoom: a lunge at a face renders', near(long('close'), long('face'), 0.1), state.close);
+    check('smart zoom: applied where the important thing is said', Number(value('smart', 'applied')) >= 1, state.smart);
+    check('smart zoom: without a face the video stays as it was', value('nobody', 'applied') === '0' && /лица/.test(value('nobody', 'report')) && near(long('nobody'), long('bare'), 0.05), state.nobody);
+    check('smart zoom: without an accent in the music it does not apply', value('offbeat', 'applied') === '0' && /акцент/.test(value('offbeat', 'report')), state.offbeat);
+    if (account) check('smart zoom: the model picks the moments', value('asked', 'applied') === '1', state.asked);
+  } finally {
+    if (account) await http('DELETE', `/keystore/${account}`, undefined, 204);
+  }
 }
 
 /** Background removal, tracking, captions and the nodes for short vertical videos. */
@@ -636,7 +723,7 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   const covered = new Set(graph.nodes.map((node) => node.type));
   // Those that cost money have a scenario of their own.
   const local = registry.all.filter((definition) => definition.runtime !== 'remote' && definition.meta.category !== 'project'
-    && !MODELS_AND_REELS.includes(definition) && !WORDING.includes(definition));
+    && !MODELS_AND_REELS.includes(definition) && !WORDING.includes(definition) && !EDITING.includes(definition));
   check('nodes: every registered node is exercised', local.every((d) => covered.has(d.id)), local.filter((d) => !covered.has(d.id)).map((d) => d.id));
   await p.save(graph);
   const { status, jobs, state } = await p.run();
@@ -1477,6 +1564,7 @@ await Promise.all([
   scenario('proxy', () => proxies()),
   scenario('remotion', (p) => remotion(p)),
   scenario('vision', (p) => visionAndReels(p)),
+  scenario('editing', (p) => editing(p, mock)),
   scenario('text', (p) => wording(p)),
   scenario('calls', (p) => calls(p, clip!, tone!)),
   ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock))] : []),

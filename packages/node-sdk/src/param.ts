@@ -43,7 +43,8 @@ export type ParamControl =
   /** Points around a listener; `sources` names the inputs they belong to, in order. */
   | { type: 'scene'; sources: readonly string[] }
   /** `provider` is a name, or `{ from }`: the parameter of the node that names it. */
-  | { type: 'account'; provider: string | { from: string } };
+  /** An optional one lets the node run without a paying account. */
+  | { type: 'account'; provider: string | { from: string }; optional?: boolean };
 
 /**
  * `S` is the value stored in the graph, `R` is what `processing()` sees.
@@ -201,14 +202,14 @@ export const Param = {
    * A keystore account of `provider`: whose budget pays. Not a part of the cache key, because the
    * same request gives the same result no matter who paid for it.
    */
-  account(o: { provider: string | { from: string } }): ParamDef<string | null, string> {
+  account(o: { provider: string | { from: string }; optional?: boolean }): ParamDef<string | null, string> {
     return {
       schema: z.uuid().nullable(),
       label: 'Account',
       description: undefined,
       default: null,
       connectable: null,
-      control: { type: 'account', provider: o.provider },
+      control: { type: 'account', provider: o.provider, ...(o.optional ? { optional: true } : {}) },
     };
   },
 

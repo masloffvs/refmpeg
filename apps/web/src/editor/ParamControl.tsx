@@ -241,7 +241,12 @@ function Control({ id, nodeId, param, value, invalid, onChange }: {
     case 'asset':
       return <AssetSelect id={id} accept={control.accept} value={value as string | null} onChange={onChange} />;
     case 'account':
-      return <AccountSelect id={id} nodeId={nodeId} provider={control.provider} value={value as string | null} onChange={onChange} />;
+      return (
+        <AccountSelect
+          id={id} nodeId={nodeId} provider={control.provider} optional={control.optional ?? false}
+          value={value as string | null} onChange={onChange}
+        />
+      );
   }
 }
 
@@ -400,10 +405,11 @@ const ACCEPT: Record<MediaKind, string> = {
 };
 
 /** Whose budget pays. Accounts live on the page with the keys. */
-function AccountSelect({ id, nodeId, provider: source, value, onChange }: {
+function AccountSelect({ id, nodeId, provider: source, optional, value, onChange }: {
   id: string;
   nodeId: string | null;
   provider: string | { from: string };
+  optional: boolean;
   value: string | null;
   onChange(value: string | null): void;
 }) {
@@ -420,7 +426,7 @@ function AccountSelect({ id, nodeId, provider: source, value, onChange }: {
           onChange={(event) => onChange(event.target.value || null)}
           className={cx(FIELD, 'h-10 w-full appearance-none truncate pr-9')}
         >
-          <option value="">{accounts.length > 0 ? 'Не выбран' : 'Сначала добавьте ключ'}</option>
+          <option value="">{optional ? 'Без аккаунта' : accounts.length > 0 ? 'Не выбран' : 'Сначала добавьте ключ'}</option>
           {missing && <option value={value}>Удалённый аккаунт</option>}
           {accounts.map((account) => (
             <option key={account.id} value={account.id}>

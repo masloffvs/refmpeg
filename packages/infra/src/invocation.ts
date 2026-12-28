@@ -45,9 +45,11 @@ export function createInvocation(
   const hashedParams = { ...params };
   for (const [name, param] of Object.entries(definition.params)) {
     if (param.control.type === 'account') {
-      if (!params[name]) throw new NodeError('Выберите аккаунт, который платит за запрос');
-      // Paying from another budget must not buy the same result twice.
-      delete hashedParams[name];
+      if (!params[name] && !param.control.optional) throw new NodeError('Выберите аккаунт, который платит за запрос');
+      // Paying from another budget must not buy the same result twice. Where the node also works
+      // without one, whether there is one at all does change the result.
+      if (param.control.optional) hashedParams[name] = !!params[name];
+      else delete hashedParams[name];
     }
     if (param.control.type !== 'asset') continue;
     const asset = findAsset(String(params[name]));

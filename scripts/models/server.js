@@ -344,6 +344,12 @@ Bun.serve({
         say({ event: 'submit', provider: 'gemini', model, input: { system_instruction, text: input[0].text } });
         return json({ steps: [{ type: 'model_output', content: [{ type: 'text', text: topics }] }] });
       }
+      // Asked for the moments that matter, the last sentence is the one.
+      if (/Pick at most \d+ moments/.test(system_instruction ?? '')) {
+        say({ event: 'submit', provider: 'gemini', model, input: { system_instruction, text: input[0].text } });
+        const moments = [input[0].text.split('\n').length];
+        return json({ steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify({ moments }) }] }] });
+      }
       // A split is answered with parts of equal numbers of sentences.
       const split = /into exactly (\d+) consecutive parts/.exec(system_instruction ?? '');
       if (split) {
