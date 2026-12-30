@@ -13,6 +13,7 @@ import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { callProject, callStatus, doorsOf, MAX_WAIT } from './call.ts';
+import { library } from './library-routes.ts';
 import { graphStates, startRun } from './planner.ts';
 import { signAsset, signJob, signStates } from './urls.ts';
 
@@ -81,6 +82,8 @@ app.get('/system', async (c) => {
     waiting: total('waiting') + total('delayed'),
   } satisfies SystemDTO);
 });
+
+app.route('/', library);
 
 /* ── Projects ────────────────────────────────────────────────────────────── */
 

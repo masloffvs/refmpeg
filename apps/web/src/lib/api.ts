@@ -1,7 +1,7 @@
 import type { Graph } from '@remppeg/node-sdk';
 import type { Callable, ModelManifest, StoredManifest } from '@remppeg/nodes';
 import type {
-  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO,
+  AssetDTO, CatalogModelDTO, CleanupResultDTO, CleanupSettingsDTO, MediaItemDTO, StorageDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO,
   SystemDTO, UpdateDTO, Viewport,
 } from '@remppeg/protocol';
 
@@ -52,6 +52,17 @@ export const api = {
     request<{ asset: AssetDTO; uploadUrl: string }>('POST', `/projects/${id}/assets`, { name, size }),
   completeAsset: (id: string) => request<AssetDTO>('POST', `/assets/${id}/complete`),
   deleteAsset: (id: string) => request<void>('DELETE', `/assets/${id}`),
+
+  media: () => request<MediaItemDTO[]>('GET', '/media'),
+  deleteMedia: (ids: string[]) => request<CleanupResultDTO>('POST', '/media/delete', { ids }),
+  cleanup: (rules: { renders: boolean; uploads: boolean; olderThanDays: number; keepUsed: boolean; dryRun: boolean }) =>
+    request<CleanupResultDTO>('POST', '/storage/cleanup', rules),
+  storage: () => request<StorageDTO>('GET', '/storage'),
+  saveCleanupSettings: (settings: CleanupSettingsDTO) => request<StorageDTO>('PUT', '/storage/settings', settings),
+  connectDisk: (name: string) => request<StorageDTO>('POST', `/storage/disks/${encodeURIComponent(name)}/connect`),
+  removeDisk: (name: string) => request<StorageDTO>('DELETE', `/storage/disks/${encodeURIComponent(name)}`),
+  setPrimaryDisk: (disk: string | null) => request<StorageDTO>('POST', '/storage/primary', { disk }),
+  moveFiles: (disk: string | null) => request<StorageDTO>('POST', '/storage/move', { disk }),
 
   keyAccounts: () => request<KeyAccountDTO[]>('GET', '/keystore'),
   createKeyAccount: (provider: ProviderId, name: string, proxy: string | null) =>

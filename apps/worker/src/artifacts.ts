@@ -1,15 +1,10 @@
 import { extname, join } from 'node:path';
 import type { MediaArtifact, MediaInfo, MediaKind } from '@remppeg/node-sdk';
-import { storage } from '@remppeg/infra';
+import { MIME, storage } from '@remppeg/infra';
 import { probe, runFFmpeg } from './ffmpeg-runner.ts';
 import { isBrowserPlayable } from './playable.ts';
 
-export const MIME: Record<string, string> = {
-  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
-  '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
-  '.ogg': 'audio/ogg', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp', '.gif': 'image/gif',
-};
+export { MIME };
 
 export async function hashFile(path: string): Promise<string> {
   const hasher = new Bun.CryptoHasher('sha256');

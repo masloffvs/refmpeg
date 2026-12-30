@@ -12,8 +12,9 @@ export function Link({ href, ...props }: ComponentProps<'a'> & { href: string })
   );
 }
 
-function Section({ href, icon, name }: { href: string; icon: string; name: string }) {
-  const active = usePath() === href;
+function Section({ href, icon, name, also }: { href: string; icon: string; name: string; also?: string }) {
+  const path = usePath();
+  const active = path === href || path === also;
   return (
     <Link
       href={href}
@@ -51,6 +52,7 @@ export function Workspace({ children }: { children: ReactNode }) {
         <Section href="/" icon="material-symbols:folder-open-outline-rounded" name="Все проекты" />
         <Section href="/favorites" icon="material-symbols:star-outline-rounded" name="Избранное" />
         <div className="mx-4 my-2 border-t border-outline-variant max-md:hidden" />
+        <Section href="/files" also="/disks" icon="material-symbols:hard-drive-outline-rounded" name="Файлы" />
         <Section href="/keys" icon="material-symbols:key-outline-rounded" name="Ключи" />
         <Section href="/license" icon="material-symbols:verified-outline-rounded" name="Лицензия" />
         <div className="mt-auto max-md:hidden" />

@@ -9,7 +9,7 @@ import { readPack, writePack } from '../packages/infra/src/sound-pack.ts';
 import { targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
 import { CLIPS, defineModel, formatGraph, recipeSchema, registry, SOUNDS, type ModelManifest } from '../packages/nodes/src/index.ts';
 import type {
-  AssetDTO, CatalogModelDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, RunResultDTO,
+  AssetDTO, CatalogModelDTO, CleanupResultDTO, JobDTO, MediaItemDTO, StorageDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, RunResultDTO,
   SystemDTO,
 } from '../packages/protocol/src/index.ts';
 import { fixture, mark } from './fixture.ts';
@@ -37,6 +37,84 @@ async function http<T>(method: string, path: string, body?: unknown, expected?: 
     throw new Error(`${method} ${path} → ${response.status} ${text}`);
   }
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/** Files of the editor on a second disk: a folder made for the test inside the folder of disks. */
+async function disks(p: Project) {
+  const root = async (script: string) => {
+    const run = Bun.spawn(['docker', 'compose', 'exec', '-T', '-u', 'root', 'api', 'sh', '-c', script], { stdout: 'pipe', stderr: 'pipe' });
+    if (await run.exited) throw new Error(await new Response(run.stderr).text());
+  };
+  const storageNow = () => http<StorageDTO>('GET', '/storage');
+  const moved = async () => {
+    for (const deadline = Date.now() + TIMEOUT; Date.now() < deadline; await Bun.sleep(500)) {
+      const now = await storageNow();
+      if (!now.move?.running) return now;
+    }
+    throw new Error('the move did not finish');
+  };
+  const mine = async () => (await http<MediaItemDTO[]>('GET', '/media')).filter((item) => item.projectId === p.id);
+  const { settings } = await storageNow();
+  await root('mkdir -p /disks/e2e && chown 1000:1000 /disks/e2e');
+  try {
+    const offered = (await storageNow()).disks.find((disk) => disk.name === 'e2e');
+    check('disks: a folder of the server is offered', offered && !offered.connected, offered);
+    await http('POST', '/storage/disks/e2e/connect');
+    await http('POST', '/storage/primary', { disk: 'e2e' });
+
+    const clip = await p.upload(await fixture('disk.mp4', `-f lavfi -i "testsrc2=s=320x240:r=25:d=2,${mark}" -c:v libx264 -preset veryfast -pix_fmt yuv420p`));
+    await p.save(build(['src', 'source.video', { asset: clip.id }], ['cut', 'video.trim', { start: 0, end: 1 }, { 'in:video': 'src.video' }]));
+    const { state } = await p.run();
+    const result = media(state.cut?.outputs)!;
+    const items = await mine();
+    const upload = items.find((item) => item.source === 'upload');
+    const render = items.find((item) => item.source === 'render');
+    check('disks: the upload and the render go to the chosen disk', upload?.disk === 'e2e' && render?.disk === 'e2e' && upload.used && render.used, items);
+
+    const url = file(result.url!);
+    const signature = url.searchParams.get('X-Amz-Signature')!;
+    const [whole, part, forged, asked, inside, download] = await Promise.all([
+      fetch(url),
+      fetch(url, { headers: { range: 'bytes=0-99' } }),
+      fetch(url.href.replace(signature, [...signature].reverse().join(''))),
+      fetch(`${WEB}/api/storage/file`, { headers: { 'x-file-uri': url.pathname } }),
+      fetch(`${WEB}/_disks/e2e/files/${url.pathname.replace(/^\/[^/]+\//, '')}`),
+      fetch(file(render!.downloadUrl!)),
+    ]);
+    const sizes = [(await whole.arrayBuffer()).byteLength, (await part.arrayBuffer()).byteLength];
+    check('disks: the gateway sends a file of the disk by its signed link, in parts too', whole.status === 200 && whole.headers.get('content-type') === 'video/mp4' && sizes[0] === result.info.size && part.status === 206 && sizes[1] === 100, [whole.status, part.status, sizes]);
+    check('disks: and not without the signature', forged.status === 403 && asked.status === 404 && inside.status === 404, [forged.status, asked.status, inside.status]);
+    check('disks: a download keeps its name', download.status === 200 && download.headers.get('content-disposition')?.startsWith('attachment'), [download.status, download.headers.get('content-disposition')]);
+
+    await http('POST', '/storage/primary', { disk: null });
+    await http('POST', '/storage/move', { disk: null });
+    const after = await moved();
+    const back = await mine();
+    check('disks: files move back and the same links work', !after.move?.error && back.every((item) => item.disk === null) && (await fetch(url)).status === 200, [after.move, back]);
+
+    const count = (keepUsed: boolean) => http<CleanupResultDTO>('POST', '/storage/cleanup', { renders: true, uploads: false, olderThanDays: 0, keepUsed, dryRun: true });
+    const [kept, all] = [await count(true), await count(false)];
+    check('cleanup: a dry run counts, and keeps what nodes show', all.count > kept.count && all.bytes > kept.bytes && (await mine()).length === 2, [kept, all]);
+    const saved = await http<StorageDTO>('PUT', '/storage/settings', { auto: false, days: 9, minFreeGb: 1 });
+    check('cleanup: the settings are kept', saved.settings.days === 9 && (await storageNow()).settings.minFreeGb === 1, saved.settings);
+
+    const gone = await http<CleanupResultDTO>('POST', '/media/delete', { ids: [render!.id] });
+    const nodes = await p.state();
+    check('library: a deleted render is gone, and its node is to be rendered again', gone.count === 1 && (await fetch(url)).status === 404 && !media(nodes.cut?.outputs), [gone, nodes.cut]);
+    await http('POST', '/media/delete', { ids: [upload!.id] });
+    check('library: a deleted upload leaves the project', (await mine()).length === 0 && (await http<AssetDTO[]>('GET', `/projects/${p.id}/assets`)).length === 0);
+
+    await http('DELETE', '/storage/disks/e2e');
+    check('disks: an empty disk is let go', (await storageNow()).disks.find((disk) => disk.name === 'e2e')?.connected === false);
+  } finally {
+    await http('POST', '/storage/primary', { disk: null }).catch(() => {});
+    await http('PUT', '/storage/settings', settings).catch(() => {});
+    // Whatever a failed run left on the test disk goes back before the folder does.
+    await http('POST', '/storage/move', { disk: null }).catch(() => {});
+    await moved().catch(() => {});
+    await http('DELETE', '/storage/disks/e2e').catch(() => {});
+    await root('rm -rf /disks/e2e').catch(() => {});
+  }
 }
 
 /* ── A project plus everything it has heard over the WebSocket ───────────── */
@@ -1696,6 +1774,8 @@ await Promise.all([
 ]);
 // Alone, after the rest: it asks every service, and the others count what each service was asked.
 if (mock) await scenario('topics', (p) => topicSplitting(p, mock));
+// Alone as well: it changes where every new file goes.
+await scenario('disks', (p) => disks(p));
 await mock?.stop();
 
 console.log(`\n${failures === 0 ? 'All checks passed' : `${failures} checks FAILED`} in ${((Date.now() - started) / 1000).toFixed(1)}s`);

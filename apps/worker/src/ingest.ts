@@ -48,6 +48,8 @@ export async function ingestAsset(id: string, signal: AbortSignal): Promise<void
       metadataJson: artifact,
       errorMessage: null,
     });
+    // The upload is usable either way, so a disk that refuses it is only worth a line in the log.
+    await storage.settle(asset.s3Key).catch((error) => console.error(`upload ${id} stays on the system disk`, error));
   } catch (error) {
     if (!(error instanceof NodeError)) throw error;
     await failAsset(id, error.message);

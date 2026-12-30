@@ -100,6 +100,93 @@ export interface SystemDTO {
   waiting: number;
 }
 
+/* ── Media library and disks ─────────────────────────────────────────────── */
+
+export interface MediaItemDTO {
+  /** `upload:<asset>` or `render:<hash>`. */
+  id: string;
+  source: 'upload' | 'render';
+  kind: 'video' | 'audio' | 'image' | 'other';
+  name: string;
+  projectId: string | null;
+  projectName: string | null;
+  size: number;
+  createdAt: string;
+  /** Null is the system disk. */
+  disk: string | null;
+  /** An upload that is on a canvas, or a render that a node shows as its result now. */
+  used: boolean;
+  /** A render in progress needs it: it cannot be deleted. */
+  busy: boolean;
+  url: string | null;
+  thumbUrl: string | null;
+  downloadUrl: string | null;
+}
+
+export interface DiskUsageDTO {
+  uploads: number;
+  renders: number;
+  other: number;
+}
+
+export interface DiskDTO {
+  name: string;
+  connected: boolean;
+  /** New files are written here. */
+  primary: boolean;
+  /** A file system of its own, not merely a folder on the system disk. */
+  mounted: boolean;
+  total: number;
+  free: number;
+  used: DiskUsageDTO;
+}
+
+export interface MoveDTO {
+  /** Null is the system disk. */
+  to: string | null;
+  done: number;
+  total: number;
+  bytes: number;
+  totalBytes: number;
+  running: boolean;
+  error: string | null;
+}
+
+export const cleanupSettingsSchema = z.object({
+  /** Remove old renders without being asked. */
+  auto: z.boolean(),
+  /** Renders older than this go; 0 leaves age out of it. */
+  days: z.number().int().min(0).max(365),
+  /** And the oldest ones go while the disk has less room than this; 0 leaves room out of it. */
+  minFreeGb: z.number().min(0).max(10_000),
+});
+export type CleanupSettingsDTO = z.infer<typeof cleanupSettingsSchema>;
+
+export interface StorageDTO {
+  system: { total: number; free: number; primary: boolean; used: DiskUsageDTO };
+  disks: DiskDTO[];
+  /** Connected once and not there now. */
+  missing: string[];
+  settings: CleanupSettingsDTO;
+  move: MoveDTO | null;
+}
+
+export interface CleanupResultDTO {
+  count: number;
+  bytes: number;
+}
+
+export const cleanupSchema = z.object({
+  renders: z.boolean(),
+  uploads: z.boolean(),
+  olderThanDays: z.number().min(0).max(3650),
+  keepUsed: z.boolean(),
+  /** Only count what would go. */
+  dryRun: z.boolean(),
+});
+export const deleteMediaSchema = z.object({ ids: z.array(z.string().max(200)).min(1).max(5000) });
+export const diskTargetSchema = z.object({ disk: z.string().max(32).nullable() });
+
 /** An update of the server that is going on: the old version still works while it is `building`. */
 export interface UpdateDTO {
   phase: 'building' | 'restarting';

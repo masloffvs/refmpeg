@@ -1,4 +1,6 @@
 import { EditorPage } from './editor/EditorPage.tsx';
+import { DisksPage } from './files/DisksPage.tsx';
+import { FilesPage } from './files/FilesPage.tsx';
 import { AboutPage } from './home/AboutPage.tsx';
 import { HomePage } from './home/HomePage.tsx';
 import { Workspace } from './home/Workspace.tsx';
@@ -17,7 +19,8 @@ export function App() {
         <EditorPage key={projectId} projectId={projectId} />
       ) : (
         <Workspace>
-          {path === '/keys' ? <KeysPage /> : path === '/license' ? <LicensePage />
+          {path === '/files' ? <FilesPage /> : path === '/disks' ? <DisksPage />
+            : path === '/keys' ? <KeysPage /> : path === '/license' ? <LicensePage />
             : path === '/about' ? <AboutPage /> : <HomePage favorites={path === '/favorites'} />}
         </Workspace>
       )}

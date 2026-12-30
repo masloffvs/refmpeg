@@ -10,6 +10,14 @@ x-backend-env: &backend-env
   # Tests only: a stand-in for fal.ai, Replicate and Gemini.
   PROVIDERS_URL: ${PROVIDERS_URL:-}
 
+# Extra disks of the server: every folder in there can be connected in the editor. `rslave` lets a
+# disk that is mounted later show up without a restart.
+x-disks: &disks
+  type: bind
+  source: ${DISKS_DIR:-/mnt/remppeg}
+  target: /disks
+  bind: { propagation: rslave, create_host_path: true }
+
 x-backend-deps: &backend-deps
   redis:
     condition: service_healthy
@@ -23,6 +31,8 @@ services:
   gateway:
     build: { context: docker, dockerfile: gateway.Dockerfile }
     ports: ["${PUBLIC_BIND:-0.0.0.0}:${PUBLIC_PORT:-8090}:80"]
+    # Sends the files that lie on the extra disks.
+    volumes: [{ <<: *disks, read_only: true }]
     depends_on:
       web: { condition: service_healthy }
       api: { condition: service_healthy }
@@ -55,7 +65,7 @@ services:
   api:
     build: { context: ., target: api }
     environment: *backend-env
-    volumes: [keystore:/keystore]
+    volumes: [keystore:/keystore, *disks]
     depends_on: *backend-deps
     healthcheck:
       test: ["CMD", "bun", "-e", "const r = await fetch('http://127.0.0.1:4000/api/health'); process.exit(r.ok ? 0 : 1)"]
@@ -76,7 +86,7 @@ services:
       # Requests to neural networks at a time, on top of the renders.
       REMOTE_CONCURRENCY: ${REMOTE_CONCURRENCY:-4}
       FFMPEG_THREADS: ${FFMPEG_THREADS:-4}
-    volumes: [keystore:/keystore:ro]
+    volumes: [keystore:/keystore:ro, *disks]
     depends_on: *backend-deps
     networks: [default, render, ml]
     init: true

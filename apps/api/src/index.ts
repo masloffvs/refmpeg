@@ -2,6 +2,7 @@ import { createRedis, EVENTS_PATTERN, reconcile } from '@remppeg/infra';
 import { MAX_CALL_BYTES, type ProjectEvent } from '@remppeg/protocol';
 import { z } from 'zod';
 import { app } from './app.ts';
+import { autoCleanup } from './library.ts';
 import { signAsset, signJob } from './urls.ts';
 
 interface Socket {
@@ -52,9 +53,12 @@ await subscriber.psubscribe(EVENTS_PATTERN);
 const heal = () => reconcile().catch((error) => console.error('reconcile failed', error));
 void heal();
 const timer = setInterval(heal, 30_000);
+/** Does nothing unless it is switched on in the editor. */
+const cleaner = setInterval(() => void autoCleanup().catch((error) => console.error('cleanup failed', error)), 10 * 60_000);
 
 async function shutdown() {
   clearInterval(timer);
+  clearInterval(cleaner);
   await server.stop(true);
   process.exit(0);
 }
