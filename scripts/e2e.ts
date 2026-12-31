@@ -130,6 +130,7 @@ async function agent(p: Project, clip: File) {
     return (text.startsWith('{') || text.startsWith('[') ? JSON.parse(text) : text) as T;
   };
   let component: string | undefined;
+  let folder: string | undefined;
   try {
     const { tools } = await client.listTools();
     check('mcp: the tools are listed', ['edit_project', 'extract_component', 'run_project'].every((name) => tools.some((t) => t.name === name)), tools.map((t) => t.name));
@@ -167,12 +168,26 @@ async function agent(p: Project, clip: File) {
     });
     check('mcp: a save made over an older graph is refused', stale.status === 409, stale.status);
 
+    folder = (await tool('create_super_project', { name: 'e2e super project', projects: [p.id] })).id as string;
     const extracted = await tool('extract_component', { project: p.id, nodes: ['cut', 'fade'], name: 'e2e component', callId: 'call' });
     component = extracted.component.id;
+    const grouped = (await tool<any[]>('list_super_projects')).find((item) => item.id === folder);
+    check('mcp: a component joins the super project of its parent', [p.id, component].every((id) => grouped?.projects.some((item: any) => item.id === id)), grouped);
     check('mcp: a part becomes a component', extracted.project.nodes.length === 2 && extracted.component.inputs.length === 1 && extracted.component.outputs.length === 1, extracted);
     const run = await tool('run_project', { project: p.id, waitSeconds: 240 });
     const call = run.nodes.find((node: any) => node.id === 'call');
     check('mcp: and the project renders through it', run.status === 'completed' && near(call?.results?.video?.info?.duration, 2), run);
+
+    await tool('move_projects', { projects: [component], superProject: null });
+    await http('PUT', `/projects/${component}/super`, { superProjectId: folder });
+    const inside = await http<ProjectDTO>('GET', `/projects/${component}`);
+    const missing = await tool('move_projects', { projects: [p.id, crypto.randomUUID()], superProject: null }, true);
+    const kept = await http<ProjectDTO>('GET', `/projects/${p.id}`);
+    check('mcp: projects move all together or not at all', inside.superProjectId === folder && kept.superProjectId === folder, [missing, inside.superProjectId, kept.superProjectId]);
+    await tool('delete_super_project', { superProject: folder });
+    folder = undefined;
+    const freed = await http<ProjectDTO>('GET', `/projects/${p.id}`);
+    check('mcp: a deleted super project leaves its projects', freed.superProjectId === null, freed.superProjectId);
 
     const guarded = await tool('delete_project', { project: component }, true);
     check('mcp: a component in use is not deleted by accident', guarded.error.includes(p.id), guarded);
@@ -184,6 +199,7 @@ async function agent(p: Project, clip: File) {
     check('mcp: a page of another site is turned away', foreign.status === 403, foreign.status);
   } finally {
     await client.close();
+    if (folder) await http('DELETE', `/super-projects/${folder}`);
     if (component) await http('DELETE', `/projects/${component}`);
   }
 }

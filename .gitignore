@@ -10,6 +10,7 @@ ui.png
 ui-update.png
 ui-keys.png
 ui-models.png
+ui-super.png
 .keystore
 # The sounds of the library in the open; only the sealed sfx.pack is committed.
 packages/nodes/sfx/

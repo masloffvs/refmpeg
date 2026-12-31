@@ -14,7 +14,8 @@ import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { graphStates, startRun } from '../planner.ts';
 import {
-  announceGraph, completeUpload, createProject, deleteProject, Refusal, reserveUpload, writeGraph,
+  announceGraph, completeUpload, createProject, createSuperProject, deleteProject, deleteSuperProject, listSuperProjects,
+  moveProjects, Refusal, renameSuperProject, reserveUpload, superProjectRow, writeGraph,
 } from '../store.ts';
 import { signAsset, signStates } from '../urls.ts';
 import { describeGraph, describeType } from './describe.ts';
@@ -28,6 +29,8 @@ const ATTEMPTS = 4;
 const INSTRUCTIONS = `remppeg is a node-based video editor: every node is one FFmpeg (or neural network) step, links carry video, audio, image, number or string.
 
 Work order: list_projects → get_project → list_node_types / describe_node → edit_project → run_project. Changes show up at once in the editor of whoever has the project open.
+
+Super projects are folders of projects. They only group them in the list: calling a component works across them.
 
 Components (subprojects): a project with the nodes "project.input" (Input Request) and "project.output" (Output Response) is a function. Add it to another project as a node of type "project:<projectId>". extract_component turns a part of a project into such a component and replaces the part with a call. Set up the doors by hand with set_params on their "fields" param: [{"name","kind"}].
 
@@ -109,6 +112,7 @@ async function answer(work: () => Promise<unknown>): Promise<CallToolResult> {
 }
 
 const projectId = z.uuid().describe('Project id from list_projects');
+const superProjectId = z.uuid().describe('Super project id from list_super_projects');
 const READ = { readOnlyHint: true };
 
 export function buildServer(origin: string): McpServer {
@@ -122,11 +126,13 @@ export function buildServer(origin: string): McpServer {
     () =>
       answer(async () => {
         const rows = await db.select().from(projects).orderBy(desc(projects.updatedAt));
+        const names = new Map((await listSuperProjects()).map((folder) => [folder.id, folder.name]));
         return rows.map((row) => {
           const component = componentOf(row);
           return {
             id: row.id,
             name: row.name,
+            ...(row.superProjectId ? { superProject: { id: row.superProjectId, name: names.get(row.superProjectId) } } : {}),
             nodes: row.graphJson.nodes.length,
             updatedAt: row.updatedAt.toISOString(),
             ...(component ? { component } : {}),
@@ -148,6 +154,7 @@ export function buildServer(origin: string): McpServer {
         return {
           id: row.id,
           name: row.name,
+          ...(row.superProjectId ? { superProject: { id: row.superProjectId, name: (await superProjectRow(row.superProjectId)).name } } : {}),
           ...(component ? { component } : {}),
           ...(calledBy.length > 0 ? { calledBy } : {}),
           ...view(row.graphJson, states),
@@ -157,8 +164,75 @@ export function buildServer(origin: string): McpServer {
 
   server.registerTool(
     'create_project',
-    { description: 'A new empty project', inputSchema: z.object({ name: z.string().trim().min(1).max(120) }) },
-    ({ name }) => answer(async () => ({ id: (await createProject(name)).id, name })),
+    { description: 'A new empty project', inputSchema: z.object({ name: z.string().trim().min(1).max(120), superProject: superProjectId.optional() }) },
+    ({ name, superProject = null }) => answer(async () => ({ id: (await createProject(name, { superProjectId: superProject })).id, name })),
+  );
+
+  server.registerTool(
+    'list_super_projects',
+    { description: 'Super projects (folders of projects) with what is in each', inputSchema: z.object({}), annotations: READ },
+    () =>
+      answer(async () => {
+        const rows = await db.select({ id: projects.id, name: projects.name, folder: projects.superProjectId }).from(projects).orderBy(desc(projects.updatedAt));
+        return (await listSuperProjects()).map(({ id, name }) => ({
+          id,
+          name,
+          projects: rows.filter((row) => row.folder === id).map((row) => ({ id: row.id, name: row.name })),
+        }));
+      }),
+  );
+
+  server.registerTool(
+    'create_super_project',
+    {
+      description: 'A new super project, optionally with projects moved into it right away',
+      inputSchema: z.object({ name: z.string().trim().min(1).max(120), projects: z.array(projectId).max(500).optional() }),
+    },
+    ({ name, projects: ids = [] }) =>
+      answer(async () => {
+        const { id } = await createSuperProject(name);
+        try {
+          if (ids.length > 0) await moveProjects(ids, id);
+        } catch (error) {
+          await deleteSuperProject(id);
+          throw error;
+        }
+        return { id, name, projects: ids };
+      }),
+  );
+
+  server.registerTool(
+    'move_projects',
+    {
+      description: 'Puts projects into a super project, or takes them out with superProject: null',
+      inputSchema: z.object({ projects: z.array(projectId).min(1).max(500), superProject: superProjectId.nullable() }),
+      annotations: { idempotentHint: true },
+    },
+    ({ projects: ids, superProject }) =>
+      answer(async () => {
+        await moveProjects(ids, superProject);
+        return { moved: ids, superProject };
+      }),
+  );
+
+  server.registerTool(
+    'rename_super_project',
+    { description: 'Renames a super project', inputSchema: z.object({ superProject: superProjectId, name: z.string().trim().min(1).max(120) }), annotations: { idempotentHint: true } },
+    ({ superProject, name }) =>
+      answer(async () => {
+        await renameSuperProject(superProject, name);
+        return { id: superProject, name };
+      }),
+  );
+
+  server.registerTool(
+    'delete_super_project',
+    { description: 'Deletes a super project. Its projects stay, outside of any super project', inputSchema: z.object({ superProject: superProjectId }) },
+    ({ superProject }) =>
+      answer(async () => {
+        await deleteSuperProject(superProject);
+        return { deleted: superProject };
+      }),
   );
 
   server.registerTool(
@@ -263,8 +337,10 @@ export function buildServer(origin: string): McpServer {
         const childId = crypto.randomUUID();
         const extract = (graph: Graph) => extractComponent(graph, { nodes, projectId: childId, inputNames, outputNames, callId });
         // Tried first on what is there now, so that a refusal leaves no empty project behind.
-        const first = extract((await projectRow(project)).graphJson);
-        await createProject(name, first.child, childId);
+        const parentRow = await projectRow(project);
+        const first = extract(parentRow.graphJson);
+        // The component lies next to the project it came out of.
+        await createProject(name, { graph: first.child, id: childId, superProjectId: parentRow.superProjectId });
         try {
           registry.add(callableDefinition({ projectId: childId, name, inputs: first.inputs, outputs: first.outputs }));
           const { graph, states } = await commit(project, (current) => {

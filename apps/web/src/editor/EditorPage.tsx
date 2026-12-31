@@ -57,6 +57,7 @@ export function EditorPage({ projectId }: { projectId: string }) {
         <Canvas initialViewport={project.viewport} />
         <TopBar
           projectId={project.id}
+          superProjectId={project.superProjectId}
           name={project.name}
           onRename={(name) => setProject({ ...project, name })}
         />

@@ -13,6 +13,7 @@ import { UpdateBanner } from './ui/UpdateBanner.tsx';
 export function App() {
   const path = usePath();
   const projectId = /^\/p\/([0-9a-f-]{36})$/.exec(path)?.[1];
+  const superId = /^\/s\/([0-9a-f-]{36})$/.exec(path)?.[1];
   return (
     <>
       {projectId ? (
@@ -21,7 +22,7 @@ export function App() {
         <Workspace>
           {path === '/files' ? <FilesPage /> : path === '/disks' ? <DisksPage />
             : path === '/keys' ? <KeysPage /> : path === '/license' ? <LicensePage />
-            : path === '/about' ? <AboutPage /> : <HomePage favorites={path === '/favorites'} />}
+            : path === '/about' ? <AboutPage /> : <HomePage key={superId ?? path} favorites={path === '/favorites'} superId={superId} />}
         </Workspace>
       )}
       <UpdateBanner />

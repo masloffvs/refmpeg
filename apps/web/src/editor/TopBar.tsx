@@ -10,8 +10,9 @@ import { Button, cx, Icon, IconButton } from '../ui/controls.tsx';
 
 const SAVING = { saved: 'Сохранено', saving: 'Сохраняю…', failed: 'Не сохранено' };
 
-export function TopBar({ projectId, name, onRename }: {
+export function TopBar({ projectId, superProjectId, name, onRename }: {
   projectId: string;
+  superProjectId: string | null;
   name: string;
   onRename(name: string): void;
 }) {
@@ -35,7 +36,7 @@ export function TopBar({ projectId, name, onRename }: {
   return (
     <header className="pointer-events-none absolute inset-x-4 top-4 z-10 flex items-center justify-between gap-3 [&>*]:pointer-events-auto">
       <div className="flex min-w-0 items-center gap-1 rounded-full bg-surface-container-low py-1 pr-4 pl-1">
-        <IconButton icon="material-symbols:arrow-back-rounded" label="К проектам" onClick={() => navigate('/')} />
+        <IconButton icon="material-symbols:arrow-back-rounded" label="К проектам" onClick={() => navigate(superProjectId ? `/s/${superProjectId}` : '/')} />
         <input
           key={name}
           defaultValue={name}

@@ -1,12 +1,12 @@
 import {
   activateLicense, addKey, addModel, apiKeys, cancelRuns, deactivateLicense, licenseStatus, db, findCached, GPU_WORKER, jobs, keyAccounts, listKeyAccounts, listModels, mediaAssets,
-  NO_PROXY, projects, getProjectUpload, MAX_PROJECT_BYTES, setProjectUpload, uploadKey, queue, redis, UPDATE_KEY, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
+  NO_PROXY, projects, getProjectUpload, MAX_PROJECT_BYTES, setProjectUpload, uploadKey, queue, redis, UPDATE_KEY, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow, type SuperProjectRow,
 } from '@remppeg/infra';
 import { isMediaArtifact, NodeError } from '@remppeg/node-sdk';
 import { callableOf } from '@remppeg/nodes';
 import {
-  activateLicenseSchema, addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema,
-  renameKeyAccountSchema, renameProjectSchema, createProjectUploadSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO, type UpdateDTO,
+  activateLicenseSchema, addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, moveProjectSchema, superProjectSchema,
+  renameKeyAccountSchema, renameProjectSchema, createProjectUploadSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SuperProjectDTO, type SystemDTO, type UpdateDTO,
 } from '@remppeg/protocol';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
@@ -16,7 +16,10 @@ import { callProject, callStatus, doorsOf, MAX_WAIT } from './call.ts';
 import { library } from './library-routes.ts';
 import { mcp } from './mcp/http.ts';
 import { graphStates, startRun } from './planner.ts';
-import { assetPrefix, completeUpload, createProject, deleteProject, Refusal, reserveUpload, writeGraph } from './store.ts';
+import {
+  assetPrefix, completeUpload, createProject, createSuperProject, deleteProject, deleteSuperProject, listSuperProjects,
+  moveProjects, Refusal, renameSuperProject, reserveUpload, writeGraph,
+} from './store.ts';
 import { signAsset, signJob, signStates } from './urls.ts';
 
 const notFound = (what: string) => new HTTPException(404, { message: `${what} не найден` });
@@ -43,6 +46,7 @@ async function getProject(c: Context): Promise<ProjectRow> {
 const toProjectDTO = (row: ProjectRow): ProjectDTO => ({
   id: row.id,
   name: row.name,
+  superProjectId: row.superProjectId,
   graph: row.graphJson,
   viewport: row.viewport,
   updatedAt: row.updatedAt.toISOString(),
@@ -97,6 +101,7 @@ app.get('/projects', async (c) => {
     .select({
       id: projects.id,
       name: projects.name,
+      superProjectId: projects.superProjectId,
       updatedAt: projects.updatedAt,
       nodeCount: sql<number>`jsonb_array_length(${projects.graphJson} -> 'nodes')`.mapWith(Number),
       // The freshest rendered picture, or the first uploaded one for a brand new project.
@@ -123,8 +128,8 @@ app.get('/projects', async (c) => {
 });
 
 app.post('/projects', async (c) => {
-  const { name } = await body(c, createProjectSchema);
-  return c.json(toProjectDTO(await createProject(name)), 201);
+  const { name, superProjectId = null } = await body(c, createProjectSchema);
+  return c.json(toProjectDTO(await createProject(name, { superProjectId })), 201);
 });
 
 app.get('/projects/:id', async (c) => c.json(toProjectDTO(await getProject(c))));
@@ -143,6 +148,39 @@ app.patch('/projects/:id', async (c) => {
 app.delete('/projects/:id', async (c) => {
   const { id } = await getProject(c);
   await deleteProject(id);
+  return c.body(null, 204);
+});
+
+app.put('/projects/:id/super', async (c) => {
+  const { id } = await getProject(c);
+  const { superProjectId } = await body(c, moveProjectSchema);
+  await moveProjects([id], superProjectId);
+  return c.body(null, 204);
+});
+
+/* ── Super projects: folders of projects ─────────────────────────────────── */
+
+const toSuperProjectDTO = ({ id, name, createdAt }: SuperProjectRow): SuperProjectDTO => ({
+  id,
+  name,
+  createdAt: createdAt.toISOString(),
+});
+
+app.get('/super-projects', async (c) => c.json((await listSuperProjects()).map(toSuperProjectDTO)));
+
+app.post('/super-projects', async (c) => {
+  const { name } = await body(c, superProjectSchema);
+  return c.json(toSuperProjectDTO(await createSuperProject(name)), 201);
+});
+
+app.patch('/super-projects/:id', async (c) => {
+  const id = uuidParam(c, 'Суперпроект');
+  const { name } = await body(c, superProjectSchema);
+  return c.json(toSuperProjectDTO(await renameSuperProject(id, name)));
+});
+
+app.delete('/super-projects/:id', async (c) => {
+  await deleteSuperProject(uuidParam(c, 'Суперпроект'));
   return c.body(null, 204);
 });
 

@@ -14,7 +14,8 @@ export function Link({ href, ...props }: ComponentProps<'a'> & { href: string })
 
 function Section({ href, icon, name, also }: { href: string; icon: string; name: string; also?: string }) {
   const path = usePath();
-  const active = path === href || path === also;
+  // The page of a super project is a part of the list of all projects.
+  const active = path === href || path === also || (href === '/' && path.startsWith('/s/'));
   return (
     <Link
       href={href}

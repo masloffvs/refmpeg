@@ -236,8 +236,45 @@ try {
     await saved();
   });
 
-  await step('the project is deleted from the list', async () => {
+  await step('a project is dragged into a super project, moved out and back', async () => {
+    const title = `super ${NAME.slice(3)}`;
     await page.getByRole('button', { name: 'К проектам' }).click();
+    await page.getByRole('button', { name: 'Суперпроект', exact: true }).click();
+    await page.getByRole('dialog').getByLabel('Название суперпроекта').fill(title);
+    await page.keyboard.press('Enter');
+    const tile = page.getByRole('link').filter({ hasText: title });
+    const card = page.getByRole('listitem').filter({ hasText: NAME });
+    // The tile pushes the card down when it appears.
+    await tile.waitFor();
+    await card.dragTo(tile);
+    await card.waitFor({ state: 'detached' });
+    await tile.getByText('1 проект', { exact: true }).waitFor();
+    await page.screenshot({ path: 'ui-super.png' });
+    await tile.click();
+    await page.waitForURL('**/s/*');
+    const home = page.url();
+    // A project opened from here leads back here.
+    await card.getByRole('link').click();
+    await page.getByRole('button', { name: 'К проектам' }).click();
+    await page.waitForURL(home);
+    await card.hover();
+    await card.getByRole('button', { name: `Переместить проект «${NAME}»` }).click();
+    await page.getByRole('menuitem', { name: 'Убрать из суперпроекта' }).click();
+    await card.waitFor({ state: 'detached' });
+    await page.getByRole('link', { name: 'Все проекты' }).last().click();
+    await card.hover();
+    await card.getByRole('button', { name: `Переместить проект «${NAME}»` }).click();
+    await page.getByRole('menuitem', { name: title }).click();
+    await card.waitFor({ state: 'detached' });
+    await tile.click();
+    await card.waitFor();
+    await page.getByRole('button', { name: 'Удалить суперпроект' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Удалить', exact: true }).click();
+    await page.waitForURL(`${WEB}/`);
+    await card.waitFor();
+  });
+
+  await step('the project is deleted from the list', async () => {
     const card = page.getByRole('listitem').filter({ hasText: NAME });
     await card.hover();
     await card.getByRole('button', { name: `Удалить проект «${NAME}»` }).click();
@@ -249,6 +286,11 @@ try {
   await page.screenshot({ path: 'ui.png' });
   if (project) await fetch(`${WEB}/api/projects/${project}`, { method: 'DELETE' });
 } finally {
+  // A run that failed half way leaves its super project behind.
+  const left = (await (await fetch(`${WEB}/api/super-projects`)).json()) as { id: string; name: string }[];
+  for (const { id, name } of left) {
+    if (name === `super ${NAME.slice(3)}`) await fetch(`${WEB}/api/super-projects/${id}`, { method: 'DELETE' });
+  }
   if (budget) await fetch(`${WEB}/api/keystore/${budget}`, { method: 'DELETE' });
   await mock?.stop();
   await browser.close();

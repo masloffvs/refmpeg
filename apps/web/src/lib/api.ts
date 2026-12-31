@@ -1,7 +1,7 @@
 import type { Graph } from '@remppeg/node-sdk';
 import type { Callable, ModelManifest, StoredManifest } from '@remppeg/nodes';
 import type {
-  AssetDTO, CatalogModelDTO, CleanupResultDTO, CleanupSettingsDTO, MediaItemDTO, StorageDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO,
+  AssetDTO, CatalogModelDTO, CleanupResultDTO, CleanupSettingsDTO, MediaItemDTO, StorageDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO, SuperProjectDTO,
   SystemDTO, UpdateDTO, Viewport,
 } from '@remppeg/protocol';
 
@@ -34,7 +34,13 @@ export const api = {
   activate: (password: string) => request<LicenseDTO>('POST', '/license', { password }),
   deactivate: () => request<LicenseDTO>('DELETE', '/license'),
   projects: () => request<ProjectSummaryDTO[]>('GET', '/projects'),
-  createProject: (name: string) => request<ProjectDTO>('POST', '/projects', { name }),
+  createProject: (name: string, superProjectId: string | null = null) =>
+    request<ProjectDTO>('POST', '/projects', { name, superProjectId }),
+  superProjects: () => request<SuperProjectDTO[]>('GET', '/super-projects'),
+  createSuperProject: (name: string) => request<SuperProjectDTO>('POST', '/super-projects', { name }),
+  renameSuperProject: (id: string, name: string) => request<SuperProjectDTO>('PATCH', `/super-projects/${id}`, { name }),
+  deleteSuperProject: (id: string) => request<void>('DELETE', `/super-projects/${id}`),
+  moveProject: (id: string, superProjectId: string | null) => request<void>('PUT', `/projects/${id}/super`, { superProjectId }),
   project: (id: string) => request<ProjectDTO>('GET', `/projects/${id}`),
   renameProject: (id: string, name: string) => request<ProjectDTO>('PATCH', `/projects/${id}`, { name }),
   deleteProject: (id: string) => request<void>('DELETE', `/projects/${id}`),

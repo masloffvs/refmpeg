@@ -70,9 +70,16 @@ export interface AssetDTO {
   createdAt: string;
 }
 
+export interface SuperProjectDTO {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
 export interface ProjectSummaryDTO {
   id: string;
   name: string;
+  superProjectId: string | null;
   nodeCount: number;
   thumbUrl: string | null;
   updatedAt: string;
@@ -80,6 +87,7 @@ export interface ProjectSummaryDTO {
 export interface ProjectDTO {
   id: string;
   name: string;
+  superProjectId: string | null;
   graph: z.infer<typeof graphSchema>;
   viewport: Viewport | null;
   updatedAt: string;
@@ -270,7 +278,9 @@ export const viewportSchema = z.object({ x: z.number(), y: z.number(), zoom: z.n
 export type Viewport = z.infer<typeof viewportSchema>;
 
 const projectName = z.string().trim().min(1, 'Введите название').max(120);
-export const createProjectSchema = z.object({ name: projectName });
+export const createProjectSchema = z.object({ name: projectName, superProjectId: z.uuid().nullable().optional() });
+export const superProjectSchema = z.object({ name: projectName });
+export const moveProjectSchema = z.object({ superProjectId: z.uuid().nullable() });
 export const renameProjectSchema = z.object({ name: projectName });
 export const saveGraphSchema = z.object({
   graph: graphSchema,

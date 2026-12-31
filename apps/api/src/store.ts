@@ -1,8 +1,11 @@
 /** Changes to projects that the editor's REST routes and the MCP tools both make. */
-import { cancelRuns, db, mediaAssets, projects, publishAsset, publishEvent, queue, storage, type AssetRow, type ProjectRow } from '@remppeg/infra';
+import {
+  cancelRuns, db, mediaAssets, projects, publishAsset, publishEvent, queue, storage, superProjects,
+  type AssetRow, type ProjectRow, type SuperProjectRow,
+} from '@remppeg/infra';
 import { emptyGraph, graphRevision, type Graph } from '@remppeg/node-sdk';
 import { MAX_UPLOAD_BYTES, type Viewport } from '@remppeg/protocol';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 
 /** An expected "no" whose message is written for whoever asked. */
 export class Refusal extends Error {
@@ -16,9 +19,51 @@ export class Refusal extends Error {
 
 export const assetPrefix = (projectId: string, assetId = '') => `projects/${projectId}/assets/${assetId}`;
 
-export async function createProject(name: string, graph: Graph = emptyGraph(), id?: string): Promise<ProjectRow> {
-  const [row] = await db.insert(projects).values({ ...(id ? { id } : {}), name, graphJson: graph }).returning();
+export async function createProject(
+  name: string,
+  { graph = emptyGraph(), id, superProjectId = null }: { graph?: Graph; id?: string; superProjectId?: string | null } = {},
+): Promise<ProjectRow> {
+  if (superProjectId) await superProjectRow(superProjectId);
+  const [row] = await db.insert(projects).values({ ...(id ? { id } : {}), name, graphJson: graph, superProjectId }).returning();
   return row!;
+}
+
+/* ── Super projects ──────────────────────────────────────────────────────── */
+
+/** In the order they were made, so that they do not move around. */
+export const listSuperProjects = () => db.select().from(superProjects).orderBy(asc(superProjects.createdAt));
+
+export async function superProjectRow(id: string): Promise<SuperProjectRow> {
+  const [row] = await db.select().from(superProjects).where(eq(superProjects.id, id));
+  if (!row) throw new Refusal('Суперпроект не найден', 404);
+  return row;
+}
+
+export async function createSuperProject(name: string): Promise<SuperProjectRow> {
+  const [row] = await db.insert(superProjects).values({ name }).returning();
+  return row!;
+}
+
+export async function renameSuperProject(id: string, name: string): Promise<SuperProjectRow> {
+  const [row] = await db.update(superProjects).set({ name }).where(eq(superProjects.id, id)).returning();
+  if (!row) throw new Refusal('Суперпроект не найден', 404);
+  return row;
+}
+
+/** The projects stay, outside of any super project. */
+export async function deleteSuperProject(id: string): Promise<void> {
+  const [row] = await db.delete(superProjects).where(eq(superProjects.id, id)).returning();
+  if (!row) throw new Refusal('Суперпроект не найден', 404);
+}
+
+/** All of them or none. Moving is not an edit: `updatedAt`, and with it the order, stays. */
+export async function moveProjects(ids: readonly string[], superProjectId: string | null): Promise<void> {
+  if (superProjectId) await superProjectRow(superProjectId);
+  const wanted = [...new Set(ids)];
+  await db.transaction(async (tx) => {
+    const moved = await tx.update(projects).set({ superProjectId }).where(inArray(projects.id, wanted)).returning({ id: projects.id });
+    if (moved.length !== wanted.length) throw new Refusal('Проект не найден', 404);
+  });
 }
 
 export async function deleteProject(id: string): Promise<void> {

@@ -64,7 +64,7 @@ export function MenuItem({ icon, label, hint, danger, disabled, onClick }: {
       )}
     >
       <Icon name={icon} className={danger ? '' : 'text-on-surface-variant'} />
-      <span className="grow">{label}</span>
+      <span className="min-w-0 grow truncate">{label}</span>
       {hint && <span className="text-small text-outline">{hint}</span>}
     </button>
   );

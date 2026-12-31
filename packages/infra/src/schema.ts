@@ -14,9 +14,18 @@ export type Binding = { artifact: Artifact } | { jobId: string; output: string }
 const id = () => uuid('id').primaryKey().defaultRandom();
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
 
+/** A folder of projects. It changes nothing about how they render or call each other. */
+export const superProjects = pgTable('super_projects', {
+  id: id(),
+  name: text('name').notNull(),
+  createdAt: createdAt(),
+});
+
 export const projects = pgTable('projects', {
   id: id(),
   name: text('name').notNull(),
+  /** Null when it is in no super project; deleting one leaves its projects. */
+  superProjectId: uuid('super_project_id').references(() => superProjects.id, { onDelete: 'set null' }),
   graphJson: jsonb('graph_json').$type<Graph>().notNull(),
   viewport: jsonb('viewport').$type<Viewport>(),
   createdAt: createdAt(),
@@ -167,3 +176,4 @@ export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type JobRow = typeof jobs.$inferSelect;
 export type AssetRow = typeof mediaAssets.$inferSelect;
 export type ProjectRow = typeof projects.$inferSelect;
+export type SuperProjectRow = typeof superProjects.$inferSelect;
