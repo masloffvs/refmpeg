@@ -179,7 +179,8 @@ function withIssues<T extends Drawing>(snapshot: T): T & Pick<EditorState, 'issu
   return { ...snapshot, issues };
 }
 
-export function loadGraph(graph: Graph, assets: AssetDTO[], states: NodeStates): void {
+/** A stored graph as the canvas holds it: without nodes of unknown types and links to nowhere. */
+function drawn(graph: Graph): Snapshot {
   const byId = new Map(graph.nodes.map((node) => [node.id, node]));
   const nodes = graph.nodes.filter((node) => registry.get(node.type)).map(toFlowNode);
   const known = new Set(nodes.map((node) => node.id));
@@ -187,8 +188,12 @@ export function loadGraph(graph: Graph, assets: AssetDTO[], states: NodeStates):
     .filter((edge) => known.has(edge.source) && known.has(edge.target))
     .map((edge) => toFlowEdge(edge, outputKind(byId.get(edge.source)!, edge.sourceHandle)));
   const folders = without(graph.folders ?? [], (graph.folders ?? []).flatMap((folder) => folder.nodes.filter((id) => !known.has(id))));
+  return { nodes, edges, folders };
+}
+
+export function loadGraph(graph: Graph, assets: AssetDTO[], states: NodeStates): void {
   set({
-    ...withIssues({ nodes, edges, folders }),
+    ...withIssues(drawn(graph)),
     folderSizes: {},
     assets: Object.fromEntries(assets.map((asset) => [asset.id, asset])),
     states: {},
@@ -198,6 +203,25 @@ export function loadGraph(graph: Graph, assets: AssetDTO[], states: NodeStates):
     future: [],
   });
   applyStates(states);
+}
+
+/**
+ * The graph after somebody else changed it. Unlike a load, it keeps the selection, the results
+ * and the history, so that the change can be undone like one of one's own.
+ */
+export function applyGraph(graph: Graph): void {
+  const next = drawn(graph);
+  const before = new Map(get().nodes.map((node) => [node.id, node]));
+  remember();
+  set(
+    withIssues({
+      ...next,
+      nodes: next.nodes.map((node) => {
+        const old = before.get(node.id);
+        return old ? { ...old, position: node.position, data: node.data } : node;
+      }),
+    }),
+  );
 }
 
 /* ── History ─────────────────────────────────────────────────────────────── */

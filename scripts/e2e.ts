@@ -3,10 +3,11 @@
  * Goes through the gateway only, exactly like a browser. Scenarios are independent and
  * run at the same time, each in a project of its own that is deleted afterwards.
  */
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { join, resolve } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
 import { readPack, writePack } from '../packages/infra/src/sound-pack.ts';
-import { targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
+import { graphRevision, targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
 import { CLIPS, defineModel, formatGraph, recipeSchema, registry, SOUNDS, type ModelManifest } from '../packages/nodes/src/index.ts';
 import type {
   AssetDTO, CatalogModelDTO, CleanupResultDTO, JobDTO, MediaItemDTO, StorageDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, RunResultDTO,
@@ -114,6 +115,76 @@ async function disks(p: Project) {
     await moved().catch(() => {});
     await http('DELETE', '/storage/disks/e2e').catch(() => {});
     await root('rm -rf /disks/e2e').catch(() => {});
+  }
+}
+
+/** The editor as an agent sees it, through the official client of the protocol. */
+async function agent(p: Project, clip: File) {
+  const client = new Client({ name: 'e2e', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', WEB)));
+  const tool = async <T = any>(name: string, args: Record<string, unknown> = {}, refused = false): Promise<T> => {
+    const result = await client.callTool({ name, arguments: args });
+    const text = (result.content as { text: string }[])[0]!.text;
+    if (Boolean(result.isError) !== refused) throw new Error(`${name} → ${text}`);
+    // A refusal of the protocol itself, such as of bad arguments, is not JSON.
+    return (text.startsWith('{') || text.startsWith('[') ? JSON.parse(text) : text) as T;
+  };
+  let component: string | undefined;
+  try {
+    const { tools } = await client.listTools();
+    check('mcp: the tools are listed', ['edit_project', 'extract_component', 'run_project'].every((name) => tools.some((t) => t.name === name)), tools.map((t) => t.name));
+    const [types, described] = [await tool<string[]>('list_node_types', { query: 'video.trim' }), await tool<any[]>('describe_node', { types: ['video.trim'] })];
+    check('mcp: node types are found and described', types.length === 1 && described[0].params.some((param: any) => param.name === 'start'), [types, described]);
+
+    const { file: id, uploadUrl } = await tool('upload_file', { project: p.id, name: clip.name, size: clip.size });
+    const put = await fetch(uploadUrl, { method: 'PUT', body: clip });
+    const ready = await tool('finish_upload', { file: id });
+    check('mcp: a file is uploaded by the link it gives', put.ok && ready.status === 'ready' && ready.kind === 'video', [put.status, ready]);
+
+    const seen = p.events.length;
+    const made = await tool('edit_project', {
+      project: p.id,
+      operations: [
+        { op: 'add_node', id: 'src', type: 'source.video', params: { asset: id } },
+        { op: 'add_node', id: 'cut', type: 'video.trim', params: { start: 0, end: 2 } },
+        { op: 'add_node', id: 'fade', type: 'video.fade' },
+        { op: 'connect', from: 'src', to: 'cut.video' },
+        { op: 'connect', from: 'cut', to: 'fade.video' },
+      ],
+    });
+    check('mcp: an edit builds a graph without issues', made.nodes.length === 3 && made.nodes.every((node: any) => !node.issues), made);
+    await p.until('the graph event', () => p.events.slice(seen).some((e) => e.type === 'graph'));
+    check('mcp: the editor is told about it', true);
+
+    const refusal = await tool('edit_project', { project: p.id, operations: [{ op: 'remove_node', node: 'src' }, { op: 'set_params', node: 'cut', params: { nope: 1 } }] }, true);
+    const after = await http<ProjectDTO>('GET', `/projects/${p.id}`);
+    check('mcp: a refused edit changes nothing', refusal.error.includes('nope') && after.graph.nodes.length === 3, refusal);
+
+    const stale = await fetch(`${WEB}/api/projects/${p.id}/graph`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ graph: build(), viewport: null, base: graphRevision(build()) }),
+    });
+    check('mcp: a save made over an older graph is refused', stale.status === 409, stale.status);
+
+    const extracted = await tool('extract_component', { project: p.id, nodes: ['cut', 'fade'], name: 'e2e component', callId: 'call' });
+    component = extracted.component.id;
+    check('mcp: a part becomes a component', extracted.project.nodes.length === 2 && extracted.component.inputs.length === 1 && extracted.component.outputs.length === 1, extracted);
+    const run = await tool('run_project', { project: p.id, waitSeconds: 240 });
+    const call = run.nodes.find((node: any) => node.id === 'call');
+    check('mcp: and the project renders through it', run.status === 'completed' && near(call?.results?.video?.info?.duration, 2), run);
+
+    const guarded = await tool('delete_project', { project: component }, true);
+    check('mcp: a component in use is not deleted by accident', guarded.error.includes(p.id), guarded);
+    const foreign = await fetch(`${WEB}/api/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', origin: 'http://elsewhere.example' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    check('mcp: a page of another site is turned away', foreign.status === 403, foreign.status);
+  } finally {
+    await client.close();
+    if (component) await http('DELETE', `/projects/${component}`);
   }
 }
 
@@ -1770,6 +1841,7 @@ await Promise.all([
   scenario('viral', (p) => viral(p, mock)),
   scenario('text', (p) => wording(p)),
   scenario('calls', (p) => calls(p, clip!, tone!)),
+  scenario('mcp', (p) => agent(p, clip!)),
   ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock))] : []),
 ]);
 // Alone, after the rest: it asks every service, and the others count what each service was asked.

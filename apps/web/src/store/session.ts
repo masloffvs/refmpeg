@@ -1,9 +1,9 @@
-import type { MediaKind } from '@remppeg/node-sdk';
+import { graphRevision, mergeGraphs, type Graph, type MediaKind } from '@remppeg/node-sdk';
 import type { ProjectDTO, ProjectEvent, Viewport } from '@remppeg/protocol';
 import type { XYPosition } from '@xyflow/react';
-import { api, uploadFile } from '../lib/api.ts';
+import { api, ApiError, uploadFile } from '../lib/api.ts';
 import {
-  addNode, applyAsset, applyJob, applyStates, forgetAsset, learnCallables, learnModels, loadGraph, setUpload, toGraph,
+  addNode, applyAsset, applyGraph, applyJob, applyStates, forgetAsset, learnCallables, learnModels, loadGraph, setUpload, toGraph,
   useEditor,
 } from './editor.ts';
 import { notify, reportError, useUi } from './ui.ts';
@@ -12,6 +12,8 @@ import { notify, reportError, useUi } from './ui.ts';
 interface Session {
   projectId: string;
   viewport: Viewport | null;
+  /** The graph of the server that the canvas was last in step with: what edits are made on. */
+  base: Graph;
   /** JSON of what the server has, to tell real edits from selection changes. */
   saved: string;
   closed: boolean;
@@ -42,6 +44,7 @@ export async function openSession(projectId: string): Promise<{ project: Project
   const current: Session = {
     projectId,
     viewport: project.viewport,
+    base: project.graph,
     saved: '',
     closed: false,
     timer: 0,
@@ -93,15 +96,82 @@ export function setViewport(viewport: Viewport): void {
   scheduleSave(session);
 }
 
+/** How many times in a row somebody else may save first before the editor gives up. */
+const ATTEMPTS = 4;
+
+/** What the server has now, and everything needed to draw it: an agent may have added node types. */
+async function fetchRemote(s: Session) {
+  const [project, assets, models, callables] = await Promise.all([
+    api.project(s.projectId),
+    api.assets(s.projectId),
+    api.models(),
+    api.callables(),
+  ]);
+  return { graph: project.graph, assets, models, callables };
+}
+
+/**
+ * Puts somebody else's changes together with `mine` and shows the result. Synchronous on purpose:
+ * nothing may be edited between reading the canvas and drawing over it.
+ */
+function adopt(s: Session, remote: Awaited<ReturnType<typeof fetchRemote>>, mine: Graph): Graph {
+  const merged = mergeGraphs(s.base, mine, remote.graph);
+  s.base = remote.graph;
+  if (s.closed) return merged;
+  learnModels(remote.models);
+  learnCallables(remote.callables, s.projectId, merged.nodes.map((node) => node.type));
+  remote.assets.forEach(applyAsset);
+  applyGraph(merged);
+  return merged;
+}
+
+/** The graph was changed outside this editor: take the change in, keeping what was not saved yet. */
+function pull(s: Session): Promise<unknown> {
+  const result = s.queue.then(async () => {
+    if (s.closed) return;
+    try {
+      const remote = await fetchRemote(s);
+      if (s.closed || graphRevision(remote.graph) === graphRevision(s.base)) return;
+      const merged = adopt(s, remote, toGraph(useEditor.getState()));
+      // Nothing of one's own on top: what the canvas shows is what the server has.
+      if (graphRevision(merged) === graphRevision(remote.graph)) {
+        s.saved = serialize(s);
+        const states = await api.state(s.projectId);
+        if (!s.closed && serialize(s) === s.saved) applyStates(states);
+      } else {
+        scheduleSave(s);
+      }
+    } catch (error) {
+      reportError(error);
+    }
+  });
+  s.queue = result;
+  return result;
+}
+
 function save(s: Session): Promise<boolean> {
   clearTimeout(s.timer);
   const result = s.queue.then(async () => {
-    const body = serialize(s);
+    let body = serialize(s);
     if (body === s.saved) return true;
-    const { graph, viewport } = JSON.parse(body) as { graph: ReturnType<typeof toGraph>; viewport: Viewport | null };
+    let { graph, viewport } = JSON.parse(body) as { graph: Graph; viewport: Viewport | null };
     useUi.setState({ saving: 'saving' });
     try {
-      const states = await api.saveGraph(s.projectId, graph, viewport);
+      let states;
+      for (let attempt = 1; ; attempt++) {
+        try {
+          states = await api.saveGraph(s.projectId, graph, viewport, graphRevision(s.base));
+          break;
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 409 || attempt >= ATTEMPTS) throw error;
+          const remote = await fetchRemote(s);
+          // A closed editor keeps what it was going to save: the canvas may show another project.
+          const merged = adopt(s, remote, s.closed ? graph : toGraph(useEditor.getState()));
+          body = s.closed ? JSON.stringify({ graph: merged, viewport }) : serialize(s);
+          ({ graph, viewport } = JSON.parse(body) as { graph: Graph; viewport: Viewport | null });
+        }
+      }
+      s.base = graph;
       s.saved = body;
       if (s.closed) return true;
       // Edited again meanwhile: this answer describes a graph that no longer exists.
@@ -148,7 +218,7 @@ function connectSocket(s: Session): () => void {
       useUi.setState({ connection: 'online' });
       // Events sent while the socket was down are gone, so catch up with a snapshot.
       if (everOnline) {
-        void refresh(s);
+        void pull(s).then(() => refresh(s));
         void api.assets(s.projectId).then((assets) => assets.forEach(applyAsset), () => {});
       }
       everOnline = true;
@@ -194,6 +264,9 @@ function handleEvent(s: Session, event: ProjectEvent): void {
     case 'run':
       // The graph may have changed while it was rendering; ask what still applies.
       void refresh(s);
+      return;
+    case 'graph':
+      void pull(s);
   }
 }
 

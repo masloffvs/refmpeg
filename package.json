@@ -33,6 +33,7 @@
     "e2e:ui": "bun scripts/ui.ts"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
     "@types/bun": "catalog:",
     "fflate": "0.8.4",
     "playwright-core": "^1.66.1",

@@ -19,6 +19,8 @@ const server = Bun.serve<Socket>({
     const url = new URL(request.url);
     // A call waits for its render, far longer than any other request.
     if (request.method === 'POST' && /^\/api\/projects\/[^/]+\/call$/.test(url.pathname)) server.timeout(request, 255);
+    // So does an agent that asked to wait for one.
+    if (url.pathname === '/api/mcp') server.timeout(request, 255);
     if (url.pathname !== '/ws') return app.fetch(request);
     const projectId = url.searchParams.get('project');
     if (!z.uuid().safeParse(projectId).success) return new Response('Bad project', { status: 400 });

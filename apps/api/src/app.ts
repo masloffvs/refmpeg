@@ -1,11 +1,11 @@
 import {
   activateLicense, addKey, addModel, apiKeys, cancelRuns, deactivateLicense, licenseStatus, db, findCached, GPU_WORKER, jobs, keyAccounts, listKeyAccounts, listModels, mediaAssets,
-  NO_PROXY, projects, publishAsset, getProjectUpload, MAX_PROJECT_BYTES, setProjectUpload, uploadKey, queue, redis, UPDATE_KEY, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
+  NO_PROXY, projects, getProjectUpload, MAX_PROJECT_BYTES, setProjectUpload, uploadKey, queue, redis, UPDATE_KEY, refreshKey, refreshProxy, remoteQueue, sealProxy, searchModels, storage, toAssetDTO, toJobDTO, type ProjectRow,
 } from '@remppeg/infra';
-import { emptyGraph, isMediaArtifact, NodeError } from '@remppeg/node-sdk';
+import { isMediaArtifact, NodeError } from '@remppeg/node-sdk';
 import { callableOf } from '@remppeg/nodes';
 import {
-  activateLicenseSchema, addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, MAX_UPLOAD_BYTES,
+  activateLicenseSchema, addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema,
   renameKeyAccountSchema, renameProjectSchema, createProjectUploadSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SystemDTO, type UpdateDTO,
 } from '@remppeg/protocol';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -14,7 +14,9 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { callProject, callStatus, doorsOf, MAX_WAIT } from './call.ts';
 import { library } from './library-routes.ts';
+import { mcp } from './mcp/http.ts';
 import { graphStates, startRun } from './planner.ts';
+import { assetPrefix, completeUpload, createProject, deleteProject, Refusal, reserveUpload, writeGraph } from './store.ts';
 import { signAsset, signJob, signStates } from './urls.ts';
 
 const notFound = (what: string) => new HTTPException(404, { message: `${what} не найден` });
@@ -46,12 +48,11 @@ const toProjectDTO = (row: ProjectRow): ProjectDTO => ({
   updatedAt: row.updatedAt.toISOString(),
 });
 
-const assetPrefix = (projectId: string, assetId = '') => `projects/${projectId}/assets/${assetId}`;
-
 export const app = new Hono().basePath('/api');
 
 app.onError((error, c) => {
   if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
+  if (error instanceof Refusal) return c.json({ error: error.message }, error.status);
   console.error(error);
   return c.json({ error: 'Внутренняя ошибка сервера' }, 500);
 });
@@ -84,6 +85,10 @@ app.get('/system', async (c) => {
 });
 
 app.route('/', library);
+
+/* ── The same editor for agents ──────────────────────────────────────────── */
+
+app.all('/mcp', (c) => mcp(c.req.raw));
 
 /* ── Projects ────────────────────────────────────────────────────────────── */
 
@@ -119,8 +124,7 @@ app.get('/projects', async (c) => {
 
 app.post('/projects', async (c) => {
   const { name } = await body(c, createProjectSchema);
-  const [row] = await db.insert(projects).values({ name, graphJson: emptyGraph() }).returning();
-  return c.json(toProjectDTO(row!), 201);
+  return c.json(toProjectDTO(await createProject(name)), 201);
 });
 
 app.get('/projects/:id', async (c) => c.json(toProjectDTO(await getProject(c))));
@@ -138,9 +142,7 @@ app.patch('/projects/:id', async (c) => {
 
 app.delete('/projects/:id', async (c) => {
   const { id } = await getProject(c);
-  await cancelRuns({ projectId: id });
-  await db.delete(projects).where(eq(projects.id, id));
-  await storage.removePrefix(assetPrefix(id));
+  await deleteProject(id);
   return c.body(null, 204);
 });
 
@@ -148,15 +150,12 @@ app.delete('/projects/:id', async (c) => {
 
 app.put('/projects/:id/graph', async (c) => {
   const { id } = await getProject(c);
-  const { graph, viewport } = await body(c, saveGraphSchema);
+  const { graph, viewport, base } = await body(c, saveGraphSchema);
   // Resolve first: a graph that cannot be planned (a cycle) must not be stored either.
   const states = await graphStates(id, graph).catch((error: Error) => {
     throw new HTTPException(422, { message: error.message });
   });
-  await db
-    .update(projects)
-    .set({ graphJson: graph, viewport, updatedAt: new Date() })
-    .where(eq(projects.id, id));
+  await writeGraph(id, graph, { viewport, base });
   return c.json(signStates(states));
 });
 
@@ -242,42 +241,12 @@ app.get('/projects/:id/assets', async (c) => {
 app.post('/projects/:id/assets', async (c) => {
   const { id: projectId } = await getProject(c);
   const { name, size } = await body(c, createAssetSchema);
-  const id = crypto.randomUUID();
-  const extension = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1]?.toLowerCase() ?? 'bin';
-  const s3Key = `${assetPrefix(projectId, id)}/source.${extension}`;
-  const [row] = await db
-    .insert(mediaAssets)
-    .values({ id, projectId, name, size, s3Key })
-    .returning();
-  return c.json({ asset: toAssetDTO(row!), uploadUrl: storage.uploadUrl(s3Key) }, 201);
+  const { row, uploadUrl } = await reserveUpload(projectId, name, size);
+  return c.json({ asset: toAssetDTO(row), uploadUrl }, 201);
 });
 
 /** Step 2: the upload is done, let a worker probe it. */
-app.post('/assets/:id/complete', async (c) => {
-  const id = uuidParam(c, 'Файл');
-  const [asset] = await db.select().from(mediaAssets).where(eq(mediaAssets.id, id));
-  if (!asset) throw notFound('Файл');
-  if (!(await storage.exists(asset.s3Key))) {
-    throw new HTTPException(409, { message: 'Файл ещё не загружен в хранилище' });
-  }
-  // A presigned PUT cannot limit the size, so the real one is checked here.
-  const size = await storage.size(asset.s3Key);
-  if (size > MAX_UPLOAD_BYTES) {
-    await storage.removePrefix(`${assetPrefix(asset.projectId, id)}/`);
-    await db.delete(mediaAssets).where(eq(mediaAssets.id, id));
-    throw new HTTPException(413, { message: 'Файл больше 5 ГБ' });
-  }
-  const [row] = await db
-    .update(mediaAssets)
-    .set({ status: 'processing', size })
-    .where(and(eq(mediaAssets.id, id), eq(mediaAssets.status, 'uploading')))
-    .returning();
-  if (row) {
-    await queue.add('asset.ingest', { assetId: id }, { jobId: `asset-${id}` });
-    await publishAsset(row);
-  }
-  return c.json(toAssetDTO(row ?? asset));
-});
+app.post('/assets/:id/complete', async (c) => c.json(toAssetDTO(await completeUpload(uuidParam(c, 'Файл')))));
 
 app.delete('/assets/:id', async (c) => {
   const id = uuidParam(c, 'Файл');

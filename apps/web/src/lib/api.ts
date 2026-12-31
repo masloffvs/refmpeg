@@ -39,8 +39,8 @@ export const api = {
   renameProject: (id: string, name: string) => request<ProjectDTO>('PATCH', `/projects/${id}`, { name }),
   deleteProject: (id: string) => request<void>('DELETE', `/projects/${id}`),
 
-  saveGraph: (id: string, graph: Graph, viewport: Viewport | null) =>
-    request<NodeStates>('PUT', `/projects/${id}/graph`, { graph, viewport }),
+  saveGraph: (id: string, graph: Graph, viewport: Viewport | null, base?: string) =>
+    request<NodeStates>('PUT', `/projects/${id}/graph`, { graph, viewport, base }),
   state: (id: string) => request<NodeStates>('GET', `/projects/${id}/state`),
   run: (id: string, targets: string[], force: boolean) =>
     request<RunResultDTO>('POST', `/projects/${id}/runs`, { targets, force }),

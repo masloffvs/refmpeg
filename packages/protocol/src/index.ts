@@ -272,7 +272,12 @@ export type Viewport = z.infer<typeof viewportSchema>;
 const projectName = z.string().trim().min(1, 'Введите название').max(120);
 export const createProjectSchema = z.object({ name: projectName });
 export const renameProjectSchema = z.object({ name: projectName });
-export const saveGraphSchema = z.object({ graph: graphSchema, viewport: viewportSchema.nullable() });
+export const saveGraphSchema = z.object({
+  graph: graphSchema,
+  viewport: viewportSchema.nullable(),
+  /** `graphRevision()` of the graph this one was edited from. A save over another one is refused with 409. */
+  base: z.string().max(32).optional(),
+});
 export const startRunSchema = z.object({
   /** Nodes to bring up to date together with their ancestors. Empty means the whole graph. */
   targets: z.array(z.string()).max(500).default([]),
@@ -319,7 +324,9 @@ export const createProjectUploadSchema = createAssetSchema;
 export type ProjectEvent =
   | { type: 'job'; projectId: string; job: JobDTO }
   | { type: 'asset'; projectId: string; asset: AssetDTO }
-  | { type: 'run'; projectId: string; runId: string; status: RunStatus };
+  | { type: 'run'; projectId: string; runId: string; status: RunStatus }
+  /** The graph was changed by somebody other than the editor that is listening, e.g. over MCP. */
+  | { type: 'graph'; projectId: string };
 
 /** The libraries of sounds and transitions: whether the build has them, and whether their password was entered. */
 export interface LicenseDTO {

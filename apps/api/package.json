@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": { "start": "bun src/index.ts", "typecheck": "tsc -p ." },
   "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
     "@remppeg/infra": "workspace:*",
     "@remppeg/node-sdk": "workspace:*",
     "@remppeg/nodes": "workspace:*",
