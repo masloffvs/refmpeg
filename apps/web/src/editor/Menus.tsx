@@ -80,7 +80,10 @@ function FolderItems({ folderId, act }: { folderId: string; act(action: () => vo
   return (
     <>
       {rendered.length > 0 && (
-        <MenuItem icon="material-symbols:play-arrow-rounded" label="Рендер папки" onClick={act(() => void run(rendered))} />
+        <>
+          <MenuItem icon="material-symbols:play-arrow-rounded" label="Рендер папки" onClick={act(() => void run(rendered))} />
+          <MenuItem icon="material-symbols:draft-outline-rounded" label="Черновик папки" onClick={act(() => void run(rendered, false, true))} />
+        </>
       )}
       <MenuItem
         icon={folder.collapsed ? 'material-symbols:expand-content-rounded' : 'material-symbols:collapse-content-rounded'}
@@ -111,6 +114,7 @@ function NodeItems({ nodeId, act }: { nodeId: string; act(action: () => void): (
       {worker && (
         <>
           <MenuItem icon="material-symbols:play-arrow-rounded" label="Рендер до этой ноды" onClick={act(() => void run([nodeId]))} />
+          <MenuItem icon="material-symbols:draft-outline-rounded" label="Черновик до этой ноды" onClick={act(() => void run([nodeId], false, true))} />
           <MenuItem icon="material-symbols:refresh-rounded" label="Пересчитать без кэша" onClick={act(() => void run([nodeId], true))} />
         </>
       )}

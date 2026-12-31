@@ -81,7 +81,7 @@ function Shortcuts() {
     };
     const onKey = (event: KeyboardEvent) => {
       const command = event.ctrlKey || event.metaKey;
-      if (command && event.key === 'Enter') return void run();
+      if (command && event.key === 'Enter') return void run([], false, event.shiftKey);
       const target = event.target as HTMLElement;
       if (target.closest('input:not([type=range]), textarea, select, dialog')) return;
       const key = event.code;

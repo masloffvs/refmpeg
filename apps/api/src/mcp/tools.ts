@@ -38,7 +38,7 @@ Ports are addressed as "nodeId.port". Folders only group nodes on the canvas and
 
 Files cannot be sent through these tools: upload_file gives a URL to PUT the bytes to, then finish_upload; put the file id into the "asset" param of a source node.
 
-Neural network nodes spend the money of the account in their "account" param. Ask the user before running them.`;
+Neural network nodes spend the money of the account in their "account" param. Ask the user before running them. To check how a project is put together, use render_draft: it pays nobody and needs no accounts.`;
 
 /* ── Reading the server ──────────────────────────────────────────────────── */
 
@@ -362,42 +362,65 @@ export function buildServer(origin: string): McpServer {
       }),
   );
 
+  const renderInput = {
+    project: projectId,
+    targets: z.array(z.string()).max(500).optional(),
+    force: z.boolean().optional().describe('Render the targets again even if cached: for nodes whose result differs each time'),
+    waitSeconds: z.number().min(0).max(MAX_WAIT).optional().describe('60 by default; 0 returns at once'),
+  };
+
+  const render = (
+    { project, targets = [], force = false, waitSeconds = 60 }: {
+      project: string;
+      targets?: string[] | undefined;
+      force?: boolean | undefined;
+      waitSeconds?: number | undefined;
+    },
+    draft: boolean,
+  ) =>
+    answer(async () => {
+      await learn();
+      const row = await projectRow(project);
+      const unknown = targets.filter((id) => !row.graphJson.nodes.some((node) => node.id === id));
+      if (unknown.length > 0) throw new EditError(`No such nodes: ${unknown.join(', ')}`);
+      const result = await startRun(project, row.graphJson, { targets, force, draft });
+      let status = 'completed';
+      if (result.runId) {
+        const until = Date.now() + waitSeconds * 1000;
+        for (;;) {
+          const [run] = await db.select().from(runs).where(eq(runs.id, result.runId));
+          status = run?.status ?? 'canceled';
+          if (status !== 'running' || Date.now() >= until) break;
+          await Bun.sleep(POLL);
+        }
+      }
+      const states = signStates(await graphStates(project, row.graphJson));
+      return {
+        status,
+        ...(status === 'running' ? { note: 'Still rendering: look again with get_project' } : {}),
+        ...(result.issues.length > 0 ? { issues: result.issues } : {}),
+        ...view(row.graphJson, states),
+      };
+    });
+
   server.registerTool(
     'run_project',
     {
-      description: 'Renders the targets and everything they depend on (all nodes by default), using the cache, and waits. Neural network nodes spend money',
-      inputSchema: z.object({
-        project: projectId,
-        targets: z.array(z.string()).max(500).optional(),
-        force: z.boolean().optional().describe('Render the targets again even if cached: for nodes whose result differs each time'),
-        waitSeconds: z.number().min(0).max(MAX_WAIT).optional().describe('60 by default; 0 returns at once'),
-      }),
+      description:
+        'Renders the targets and everything they depend on (all nodes by default), using the cache, and waits. To render single nodes, name them in "targets". Every rendered file comes back in the results of its node with a "url": download it with any HTTP client, the link lives 12 hours. Neural network nodes spend money',
+      inputSchema: z.object(renderInput),
     },
-    ({ project, targets = [], force = false, waitSeconds = 60 }) =>
-      answer(async () => {
-        await learn();
-        const row = await projectRow(project);
-        const unknown = targets.filter((id) => !row.graphJson.nodes.some((node) => node.id === id));
-        if (unknown.length > 0) throw new EditError(`No such nodes: ${unknown.join(', ')}`);
-        const result = await startRun(project, row.graphJson, { targets, force });
-        let status = 'completed';
-        if (result.runId) {
-          const until = Date.now() + waitSeconds * 1000;
-          for (;;) {
-            const [run] = await db.select().from(runs).where(eq(runs.id, result.runId));
-            status = run?.status ?? 'canceled';
-            if (status !== 'running' || Date.now() >= until) break;
-            await Bun.sleep(POLL);
-          }
-        }
-        const states = signStates(await graphStates(project, row.graphJson));
-        return {
-          status,
-          ...(status === 'running' ? { note: 'Still rendering: look again with get_project' } : {}),
-          ...(result.issues.length > 0 ? { issues: result.issues } : {}),
-          ...view(row.graphJson, states),
-        };
-      }),
+    (args) => render(args, false),
+  );
+
+  server.registerTool(
+    'render_draft',
+    {
+      description:
+        'A free trial render: no provider is paid and no account is needed. A node that would pay gives a stand-in instead (a picture or video marked DRAFT RENDER, speech read by a robot, placeholder text), unless its real result is cached already. Everything else renders as usual. Results made this way are marked "draft"',
+      inputSchema: z.object(renderInput),
+    },
+    (args) => render(args, true),
   );
 
   server.registerTool(

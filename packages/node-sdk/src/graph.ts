@@ -241,7 +241,13 @@ export interface GraphIssue {
 }
 
 /** Structural problems of one node: missing inputs, bad params, broken edges. */
-export function nodeIssues(registry: NodeRegistry, graph: Graph, node: GraphNode): GraphIssue[] {
+export function nodeIssues(
+  registry: NodeRegistry,
+  graph: Graph,
+  node: GraphNode,
+  /** A draft render pays nobody, so it does not miss an account. */
+  { draft = false }: { draft?: boolean } = {},
+): GraphIssue[] {
   const definition = registry.of(node);
   if (!definition) return [{ nodeId: node.id, message: `Неизвестный тип ноды «${node.type}»` }];
 
@@ -270,7 +276,7 @@ export function nodeIssues(registry: NodeRegistry, graph: Graph, node: GraphNode
       valid = false;
       continue;
     }
-    if (param.control.type === 'account' && !param.control.optional && value === null) {
+    if (param.control.type === 'account' && !param.control.optional && value === null && !draft) {
       messages.push('Выберите аккаунт, который платит за запрос');
       valid = false;
       continue;

@@ -97,6 +97,7 @@ export function describeGraph(graph: Graph, states: NodeStates, origin: string) 
         params: changed,
         inputs,
         status: state?.status ?? 'idle',
+        ...(state?.draft ? { draft: true } : {}),
         ...(state?.error ? { error: state.error } : {}),
         ...(issues.length > 0 ? { issues } : {}),
         ...(Object.keys(results).length > 0 ? { results } : {}),

@@ -168,6 +168,12 @@ async function agent(p: Project, clip: File) {
     });
     check('mcp: a save made over an older graph is refused', stale.status === 409, stale.status);
 
+    const one = await tool('run_project', { project: p.id, targets: ['cut'], waitSeconds: 240 });
+    const link = one.nodes.find((node: any) => node.id === 'cut')?.results?.video?.url;
+    const got = link ? await fetch(link) : null;
+    const bytes = got?.ok ? (await got.arrayBuffer()).byteLength : 0;
+    check('mcp: one block is rendered and its file downloaded', one.status === 'completed' && bytes > 1000, [one.status, got?.status, bytes, link]);
+
     folder = (await tool('create_super_project', { name: 'e2e super project', projects: [p.id] })).id as string;
     const extracted = await tool('extract_component', { project: p.id, nodes: ['cut', 'fade'], name: 'e2e component', callId: 'call' });
     component = extracted.component.id;
@@ -188,6 +194,9 @@ async function agent(p: Project, clip: File) {
     folder = undefined;
     const freed = await http<ProjectDTO>('GET', `/projects/${p.id}`);
     check('mcp: a deleted super project leaves its projects', freed.superProjectId === null, freed.superProjectId);
+
+    const drafted = await tool('render_draft', { project: p.id, waitSeconds: 240 });
+    check('mcp: a draft render is a tool of its own', tools.some((t) => t.name === 'render_draft') && drafted.status === 'completed', drafted);
 
     const guarded = await tool('delete_project', { project: component }, true);
     check('mcp: a component in use is not deleted by accident', guarded.error.includes(p.id), guarded);
@@ -257,11 +266,11 @@ class Project {
 
   save = (graph: Graph) => http<NodeStates>('PUT', `/projects/${this.id}/graph`, { graph, viewport: null });
   state = () => http<NodeStates>('GET', `/projects/${this.id}/state`);
-  start = (targets: string[] = [], force = false) =>
-    http<RunResultDTO>('POST', `/projects/${this.id}/runs`, { targets, force });
+  start = (targets: string[] = [], force = false, draft = false) =>
+    http<RunResultDTO>('POST', `/projects/${this.id}/runs`, { targets, force, draft });
 
-  async run(targets: string[] = [], force = false) {
-    const result = await this.start(targets, force);
+  async run(targets: string[] = [], force = false, draft = false) {
+    const result = await this.start(targets, force, draft);
     const status = result.runId ? await this.finished(result.runId) : 'nothing to do';
     const jobs = result.runId ? this.jobs(result.runId) : [];
     return { ...result, status, jobs, state: await this.state() };
@@ -1818,6 +1827,71 @@ async function calls(p: Project, clip: File, tone: File) {
 /* ── Run ─────────────────────────────────────────────────────────────────── */
 
 for (const definition of registry.all) targetPorts(definition);
+/** A draft render: the whole graph runs, and no provider hears of it. */
+async function drafts(p: Project, { events }: Mock, picture: File, tone: File) {
+  const run = crypto.randomUUID().slice(0, 8);
+  const asked = () => events.filter((e) => e.event === 'submit' && JSON.stringify(e.input).includes(run)).length;
+  let account: string | undefined;
+  try {
+    const [i2v, t2v] = await Promise.all(
+      ['fal-ai/kling-video/v2.5-turbo/pro/image-to-video', 'bytedance/seedance-2.6/text-to-video'].map((model) =>
+        http<ModelManifest>('POST', '/models', { provider: 'fal', model })),
+    );
+    const [image, sound] = await Promise.all([p.upload(picture), p.upload(tone)]);
+    const model = (id: string, manifest: ModelManifest, params: object, links: Record<string, string> = {}): Spec =>
+      [id, manifest.type, { ...defineModel(manifest).defaults, ...params }, links];
+    const banana = (account: string | null): Spec => ['banana', 'ai.nano-banana', { prompt: `banana ${run}`, account }, { 'in:images.1': 'pic.image' }];
+    const graph = (paying: string | null) => build(
+      ['pic', 'source.image', { asset: image!.id }],
+      ['tone', 'source.audio', { asset: sound!.id }],
+      banana(paying),
+      ['draw', 'ai.nano-banana', { prompt: `draw ${run}` }],
+      ['words', 'ai.translate', { text: `слова ${run}` }],
+      ['voice', 'ai.gemini-speech', {}, { 'param:text': 'words.text' }],
+      ['heard', 'ai.fish-transcribe', {}, { 'in:audio': 'tone.audio' }],
+      ['lines', 'value.text', { value: `Раз ${run}. Два. Три. Четыре.` }],
+      ['parts', 'ai.topic-splitter', { topics: 2 }, { 'in:text': 'lines.value' }],
+      model('moving', i2v!, { prompt: `moving ${run}` }, { 'in:image_url': 'pic.image' }),
+      model('film', t2v!, { prompt: `film ${run}` }),
+      ['after', 'video.fade', {}, { 'in:video': 'moving.video' }],
+    );
+    await p.save(graph(null));
+
+    const refused = await p.start(['voice']);
+    check('draft: a real render still wants an account', refused.runId === null && refused.issues.some((issue) => issue.message.includes('аккаунт')), refused.issues);
+
+    const first = await p.run([], false, true);
+    const failed = first.jobs.filter((job) => job.status === 'error').map((job) => [job.nodeId, job.error]);
+    const out = (id: string, name: string) => first.state[id]?.outputs?.[name];
+    const said = (id: string, name: string) => {
+      const artifact = out(id, name);
+      return artifact && 'value' in artifact ? String(artifact.value) : '';
+    };
+    check('draft: the whole graph renders without a single account', first.status === 'completed' && first.issues.length === 0 && failed.length === 0, [first.issues, failed]);
+    check('draft: no provider is asked', asked() === 0, events.filter((e) => e.event === 'submit' && JSON.stringify(e.input).includes(run)));
+    check('draft: pictures, video and speech come out as files', out('banana', 'image')?.kind === 'image' && out('draw', 'image')?.kind === 'image'
+      && near(media(first.state.film?.outputs)?.info.duration, 5, 0.3) && !!media(first.state.moving?.outputs)?.info.hasAudio
+      && (media(first.state.voice?.outputs, 'audio')?.info.duration ?? 0) > 1, first.state);
+    check('draft: text says what it is', said('words', 'text') === `DRAFT RENDER: слова ${run}` && said('heard', 'text').length > 0
+      && said('parts', 'topic.1').startsWith(`Раз ${run}`) && said('parts', 'topic.2').includes('Четыре'), first.state);
+    check('draft: it is marked on what paid nodes made and on what follows from it', ['banana', 'words', 'voice', 'moving', 'after', 'parts'].every((id) => first.state[id]?.draft)
+      && !first.state.pic?.draft && !first.state.lines?.draft, first.state);
+    const again = await p.run([], false, true);
+    check('draft: a draft is cached like any render', again.runId === null, again.jobs);
+
+    account = (await http<KeyAccountDTO>('POST', '/keystore', { provider: 'gemini', name: `e2e draft ${run}` }, 201)).id;
+    await http('POST', `/keystore/${account}/keys`, { key: `gem-only-${crypto.randomUUID()}` }, 201);
+    await p.save(graph(account));
+    const before = (await p.state()).banana;
+    const real = await p.run(['banana']);
+    check('draft: a real render takes no draft for a result', before?.draft === true && real.status === 'completed' && asked() === 1 && !real.state.banana?.draft, [before, real.state.banana]);
+    const last = await p.run([], false, true);
+    check('draft: a real result that is there is used instead of a stand-in', !last.state.banana?.draft && asked() === 1, last.state.banana);
+  } finally {
+    if (account) await http('DELETE', `/keystore/${account}`);
+  }
+}
+
 const started = Date.now();
 const system = await http<SystemDTO>('GET', '/system');
 check('system: several workers listen to one queue', system.workers >= 2, system);
@@ -1858,7 +1932,10 @@ await Promise.all([
   scenario('text', (p) => wording(p)),
   scenario('calls', (p) => calls(p, clip!, tone!)),
   scenario('mcp', (p) => agent(p, clip!)),
-  ...(mock ? [scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock))] : []),
+  ...(mock ? [
+    scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock)),
+    scenario('draft', (p) => drafts(p, mock, picture!, tone!)),
+  ] : []),
 ]);
 // Alone, after the rest: it asks every service, and the others count what each service was asked.
 if (mock) await scenario('topics', (p) => topicSplitting(p, mock));

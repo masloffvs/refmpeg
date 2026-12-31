@@ -1,6 +1,7 @@
 import { createRegistry } from '@remppeg/node-sdk';
 import * as adapter from './adapter/index.ts';
 export * from './ai/index.ts';
+export { standInFor } from './draft/index.ts';
 export * from './optics/graph.ts';
 export * from './optics/profile.ts';
 export * from './reels/ass.ts';

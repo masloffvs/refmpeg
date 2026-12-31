@@ -92,6 +92,8 @@ export const jobs = pgTable(
     remote: boolean('remote').notNull().default(false),
     /** Skip the cache lookup and render again. */
     force: boolean('force').notNull().default(false),
+    /** A draft render: nodes that pay a provider get free stand-ins. */
+    draft: boolean('draft').notNull().default(false),
     /** Unknown until every upstream file exists, because it covers their contents. */
     inputHash: text('input_hash'),
     status: text('status').$type<JobStatus>().notNull(),

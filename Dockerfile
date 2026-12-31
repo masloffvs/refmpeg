@@ -42,7 +42,7 @@ CMD ["bun", "apps/api/src/index.ts"]
 FROM base AS ffmpeg
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ffmpeg fontconfig fonts-inter fonts-roboto-unhinted fonts-dejavu-core \
+      ffmpeg fontconfig fonts-inter fonts-roboto-unhinted fonts-dejavu-core espeak-ng \
  && rm -rf /var/lib/apt/lists/* \
  && fc-cache -f
 

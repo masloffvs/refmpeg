@@ -37,6 +37,7 @@ export interface JobDTO {
   id: string;
   runId: string;
   nodeId: string;
+  draft: boolean;
   status: JobStatus;
   progress: number;
   inputHash: string | null;
@@ -55,6 +56,8 @@ export interface NodeStateDTO {
   outputs: OutputsDTO | null;
   error: string | null;
   job: JobDTO | null;
+  /** The outputs are those of a draft render, or are made from such. */
+  draft?: boolean;
 }
 
 export type AssetStatus = 'uploading' | 'processing' | 'ready' | 'error';
@@ -293,6 +296,8 @@ export const startRunSchema = z.object({
   targets: z.array(z.string()).max(500).default([]),
   /** Ignore the cache for the targets themselves. */
   force: z.boolean().default(false),
+  /** No provider is paid: a node that would pay gives a free stand-in, unless it is cached already. */
+  draft: z.boolean().default(false),
 });
 export const MAX_UPLOAD_BYTES = 5 * 1024 ** 3;
 /** A call over HTTP with its files: they pass through the memory of the API. */

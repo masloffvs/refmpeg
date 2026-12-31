@@ -60,9 +60,15 @@ export function TopBar({ projectId, superProjectId, name, onRename }: {
             Стоп · {activity}
           </Button>
         ) : (
-          <Button icon="material-symbols:play-arrow-rounded" disabled={empty} title="Ctrl+Enter" onClick={() => void run()}>
-            Рендер
-          </Button>
+          <>
+            <Button variant="tonal" icon="material-symbols:draft-outline-rounded" disabled={empty}
+              title="Черновой рендер: платные нейросети не вызываются (Ctrl+Shift+Enter)" onClick={() => void run([], false, true)}>
+              Черновик
+            </Button>
+            <Button icon="material-symbols:play-arrow-rounded" disabled={empty} title="Ctrl+Enter" onClick={() => void run()}>
+              Рендер
+            </Button>
+          </>
         )}
       </div>
     </header>

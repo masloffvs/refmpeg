@@ -724,7 +724,7 @@ export function applyJob(job: JobDTO): void {
   const state: NodeStateDTO =
     job.status === 'canceled'
       ? { ...IDLE, job }
-      : { status: job.status, inputHash: job.inputHash, outputs: job.outputs, error: job.error, job };
+      : { status: job.status, inputHash: job.inputHash, outputs: job.outputs, error: job.error, job, draft: job.draft };
   set({
     states: { ...states, [job.nodeId]: state },
     ...(job.outputs ? { previews: { ...previews, [job.nodeId]: job.outputs } } : {}),

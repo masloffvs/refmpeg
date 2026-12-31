@@ -218,6 +218,26 @@ try {
     await saved();
   });
 
+  await step('a draft render stands in for a neural network', async () => {
+    await page.locator('.react-flow__pane').click({ position: { x: 700, y: 120 } });
+    await page.keyboard.press('Tab');
+    await page.getByLabel('Найти ноду').fill('Translate');
+    await page.keyboard.press('Enter');
+    const translate = node('Translate');
+    await translate.getByRole('textbox', { name: 'Text' }).fill('черновик без аккаунта');
+    await saved();
+    await page.getByRole('button', { name: 'Черновик', exact: true }).click();
+    await translate.getByText('Черновик', { exact: true }).waitFor({ timeout: 120_000 });
+    // The mark stays after a reload.
+    await page.reload();
+    await translate.getByText('Черновик', { exact: true }).waitFor();
+    await page.screenshot({ path: 'ui-draft.png' });
+    await translate.getByRole('heading').click();
+    await page.keyboard.press('Delete');
+    await translate.waitFor({ state: 'detached' });
+    await saved();
+  });
+
   await step('a project gets its doors and shows how to call it', async () => {
     for (const title of ['Input Request', 'Output Response']) {
       await page.locator('.react-flow__pane').click({ position: { x: 700, y: 120 } });

@@ -248,6 +248,8 @@ const STATUS = {
   error: { icon: 'material-symbols:error-outline-rounded', label: 'Ошибка', tone: 'text-error' },
 } as const;
 
+const DRAFT = { icon: 'material-symbols:draft-outline-rounded', label: 'Черновик', tone: 'text-tertiary' };
+
 export function StatusChip({ state, issue }: { state: NodeStateDTO | undefined; issue: string | undefined }) {
   const status = state?.status ?? 'idle';
   if (status === 'processing') {
@@ -268,7 +270,8 @@ export function StatusChip({ state, issue }: { state: NodeStateDTO | undefined; 
       <span title="Нужен рендер" className="size-2 rounded-full bg-outline-variant" />
     );
   }
-  const { icon, label, tone } = STATUS[status];
+  const made = status === 'completed' || status === 'cached';
+  const { icon, label, tone } = made && state?.draft ? DRAFT : STATUS[status];
   return (
     <span className={cx('flex items-center gap-1 text-small', tone)}>
       <Icon name={icon} size={16} />

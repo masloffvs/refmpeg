@@ -80,6 +80,10 @@ export interface ProcessingContext {
    * request survives a crash of the worker: the next attempt picks up the same one.
    */
   callModel(call: ModelCall): Promise<unknown>;
+  /** Set in a draft render for a node that would pay: `processing()` must not ask a provider. */
+  readonly draft?: boolean;
+  /** The free speech synthesizer of the server; resolves with the path of a wav file. */
+  speak(text: string): Promise<string>;
   /** Renders a project in the renderer service; resolves with the path of each output. */
   renderProject(render: ProjectRender): Promise<Record<string, string>>;
   /** Runs a local model (MediaPipe, Whisper); resolves with the path of each output. */
@@ -111,6 +115,11 @@ export interface NodeSpec<
    * `remote` nodes mostly wait for somebody else's server, so they never hold up a render.
    */
   runtime?: 'worker' | 'inline' | 'remote';
+  /**
+   * In a draft render a node that pays is replaced by a stand-in made from its ports. Set when
+   * `processing()` rather keeps from paying by itself, seeing `ctx.draft`.
+   */
+  draftsItself?: boolean;
   meta: NodeMeta;
   inputs: I;
   outputs: O;
@@ -133,6 +142,7 @@ export interface NodeDefinition<
   readonly id: Id;
   readonly version: number;
   readonly runtime: 'worker' | 'inline' | 'remote';
+  readonly draftsItself: boolean;
   readonly meta: NodeMeta;
   readonly inputs: I;
   readonly outputs: O;
@@ -191,6 +201,7 @@ export function defineNode<
     id: spec.id,
     version: spec.version ?? 1,
     runtime: spec.runtime ?? 'worker',
+    draftsItself: spec.draftsItself ?? false,
     meta: spec.meta,
     inputs: spec.inputs,
     outputs: spec.outputs,

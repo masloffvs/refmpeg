@@ -3,6 +3,7 @@ import {
   type AnyNodeDefinition, type Artifact, type MediaArtifact, type MediaFile, type ProcessingContext,
 } from '@remppeg/node-sdk';
 import { computeInputHash, scalarHash } from '@remppeg/node-sdk/hash';
+import { standInFor } from '@remppeg/nodes';
 import type { Outputs } from './schema.ts';
 
 /** A node with every input known: enough to look it up in the cache or to run it. */
@@ -14,6 +15,10 @@ export interface Invocation {
   inputs: Record<string, Artifact>;
   /** By param name, for `Param.asset`. */
   assets: Record<string, MediaArtifact>;
+  /** What `inputHash` is made of. */
+  hashParts: Parameters<typeof computeInputHash>[0];
+  /** A stand-in for a node that pays: no provider is asked. */
+  draft?: boolean;
 }
 
 /** The planner and the worker both go through here, so they always agree on the hash. */
@@ -22,6 +27,7 @@ export function createInvocation(
   storedParams: Readonly<Record<string, unknown>>,
   bound: Readonly<Record<string, Artifact>>,
   findAsset: (id: string) => MediaArtifact | undefined,
+  { draft = false }: { draft?: boolean } = {},
 ): Invocation {
   const raw: Record<string, unknown> = { ...storedParams };
   const inputs: Record<string, Artifact> = {};
@@ -45,7 +51,7 @@ export function createInvocation(
   const hashedParams = { ...params };
   for (const [name, param] of Object.entries(definition.params)) {
     if (param.control.type === 'account') {
-      if (!params[name] && !param.control.optional) throw new NodeError('Выберите аккаунт, который платит за запрос');
+      if (!params[name] && !param.control.optional && !draft) throw new NodeError('Выберите аккаунт, который платит за запрос');
       // Paying from another budget must not buy the same result twice. Where the node also works
       // without one, whether there is one at all does change the result.
       if (param.control.optional) hashedParams[name] = !!params[name];
@@ -62,18 +68,42 @@ export function createInvocation(
     hashedParams[name] = asset.hash;
   }
 
-  return {
-    definition,
-    params,
-    inputs,
-    assets,
-    inputHash: computeInputHash({
-      nodeType: definition.id,
-      version: definition.version,
-      params: hashedParams,
-      inputs: Object.fromEntries(Object.entries(inputs).map(([name, a]) => [name, a.hash])),
-    }),
+  const hashParts = {
+    nodeType: definition.id,
+    version: definition.version,
+    params: hashedParams,
+    inputs: Object.fromEntries(Object.entries(inputs).map(([name, a]) => [name, a.hash])),
   };
+  return { definition, params, inputs, assets, hashParts, inputHash: computeInputHash(hashParts) };
+}
+
+/** Raise when the stand-ins of a draft render change: they are cached like any result. */
+const DRAFT_VERSION = 1;
+
+/**
+ * What a draft render does in place of a node that would pay a provider; null when it pays nobody.
+ * A node that also works without an account is run that way. Any other gets a stand-in, cached
+ * under a key of its own, so that a real render never takes it for a result.
+ */
+export function draftOf(invocation: Invocation): Invocation | null {
+  const { definition, params, hashParts } = invocation;
+  if (definition.runtime !== 'remote') return null;
+  const accounts = Object.entries(definition.params).flatMap(([name, { control }]) =>
+    control.type === 'account' ? [{ name, optional: control.optional }] : [],
+  );
+  if (accounts.every(({ name, optional }) => optional && !params[name])) return null;
+
+  const free = { ...params };
+  for (const { name } of accounts) free[name] = null;
+  if (accounts.every(({ optional }) => optional)) {
+    const parts = {
+      ...hashParts,
+      params: { ...hashParts.params, ...Object.fromEntries(accounts.map(({ name }) => [name, false])) },
+    };
+    return { ...invocation, params: free, hashParts: parts, inputHash: computeInputHash(parts) };
+  }
+  const parts = { ...hashParts, params: { ...hashParts.params, '@draft': DRAFT_VERSION } };
+  return { ...invocation, params: free, draft: true, hashParts: parts, inputHash: computeInputHash(parts) };
 }
 
 export interface ExecutionHost {
@@ -103,8 +133,13 @@ export async function execute(invocation: Invocation, host: ExecutionHost): Prom
   const params = { ...invocation.params };
   for (const [name, asset] of Object.entries(invocation.assets)) params[name] = toFile(asset);
 
+  const ctx: ProcessingContext = invocation.draft
+    ? { ...host.ctx, draft: true, callModel: forbidden('callModel') }
+    : host.ctx;
   const produced = definition.outputsSchema.parse(
-    await definition.processing({ inputs, params, ctx: host.ctx }),
+    invocation.draft && !definition.draftsItself
+      ? await standInFor(definition, { inputs, params, ctx })
+      : await definition.processing({ inputs, params, ctx }),
   ) as Record<string, string | number | undefined>;
 
   const outputs: Outputs = {};
@@ -142,6 +177,7 @@ const inlineHost: ExecutionHost = {
     readText: forbidden('readText'),
     librarySound: forbidden('librarySound'),
     libraryClip: forbidden('libraryClip'),
+    speak: forbidden('speak'),
     reportProgress: () => {},
   },
 };

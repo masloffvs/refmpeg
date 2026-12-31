@@ -4,7 +4,7 @@ import {
 } from '@remppeg/node-sdk';
 import { callableDefinition, expandProjects, OUTPUT_TYPE, ownerOf, registry, type CalledProject } from '@remppeg/nodes';
 import {
-  createInvocation, db, enqueueJob, executeInline, findCached, jobs, loadModels, mediaAssets, projects, publishJob, runs, saveCached,
+  createInvocation, db, draftOf, enqueueJob, executeInline, findCached, jobs, loadModels, mediaAssets, projects, publishJob, runs, saveCached,
   toJobDTO, type Binding, type JobRow, type Outputs,
 } from '@remppeg/infra';
 import { isTerminal, type NodeStates } from '@remppeg/protocol';
@@ -19,7 +19,17 @@ interface Resolved {
   issues: GraphIssue[];
   /** The node is configured correctly but cannot work with these particular inputs. */
   error: string | null;
+  /** The outputs come from a draft render, or are made from such. */
+  draft: boolean;
+  /** The key a draft render files the node under, when it differs from `inputHash`. */
+  draftHash: string | null;
 }
+
+/**
+ * `real` is what a render sees. `draft` also takes the stand-ins of earlier draft renders where
+ * there is no real result. `view` is `draft` for the editor, which still misses accounts.
+ */
+type Mode = 'real' | 'draft' | 'view';
 
 async function loadProject(id: string): Promise<CalledProject | null> {
   if (!z.uuid().safeParse(id).success) return null;
@@ -43,6 +53,7 @@ const inside = (nodeId: string, message: string) =>
 async function resolveGraph(
   projectId: string,
   { graph, issues: unmade, projects: called }: Awaited<ReturnType<typeof unfold>>,
+  mode: Mode,
   forced: ReadonlySet<string> = new Set(),
 ): Promise<Map<string, Resolved>> {
   await loadModels(graph.nodes.map((node) => node.type));
@@ -66,8 +77,10 @@ async function resolveGraph(
       node,
       inputHash: null,
       outputs: null,
-      issues: refused.length > 0 ? refused : nodeIssues(registry, graph, node),
+      issues: refused.length > 0 ? refused : nodeIssues(registry, graph, node, { draft: mode === 'draft' }),
       error: null,
+      draft: false,
+      draftHash: null,
     };
     const incoming = graph.edges.filter((edge) => edge.target === node.id);
     const upstream = await Promise.all(
@@ -80,7 +93,9 @@ async function resolveGraph(
         return [edge.targetHandle, output] as const;
       }),
     );
-    if (base.issues.length > 0 || base.error) return base;
+    // The editor shows the draft of a node that has no account yet.
+    const blocking = mode === 'view' && refused.length === 0 ? nodeIssues(registry, graph, node, { draft: true }) : base.issues;
+    if (blocking.length > 0 || base.error) return base;
     const bound = Object.fromEntries(
       upstream.filter((entry): entry is [string, NonNullable<(typeof entry)[1]>] => !!entry[1]),
     );
@@ -88,15 +103,25 @@ async function resolveGraph(
 
     try {
       const definition = registry.of(node)!;
-      const invocation = createInvocation(definition, node.params, bound, (id) => assets.get(id));
-      const outputs = forced.has(ownerOf(node.id))
+      const invocation = createInvocation(definition, node.params, bound, (id) => assets.get(id), { draft: mode !== 'real' });
+      const skip = forced.has(ownerOf(node.id));
+      let used = invocation;
+      let outputs = skip
         ? null
         : definition.runtime === 'inline'
           ? await executeInline(invocation)
           : await findCached(invocation.inputHash);
+      const standIn = mode === 'real' ? null : draftOf(invocation);
+      if (standIn && !outputs && !skip) {
+        outputs = await findCached(standIn.inputHash);
+        if (outputs) used = standIn;
+      }
       // The node that calls a project shows these results, and they are downloaded by this hash.
-      if (outputs && definition.id === OUTPUT_TYPE) await saveCached(invocation.inputHash, definition.id, outputs);
-      return { ...base, inputHash: invocation.inputHash, outputs };
+      if (outputs && definition.id === OUTPUT_TYPE) await saveCached(used.inputHash, definition.id, outputs);
+      const draft = !!outputs && (used !== invocation || (await Promise.all(
+        incoming.map(async (edge) => (await resolveNode(byId.get(edge.source)!)).draft),
+      )).includes(true));
+      return { ...base, inputHash: used.inputHash, outputs, draft, draftHash: standIn?.inputHash ?? null };
     } catch (error) {
       if (error instanceof NodeError) return { ...base, error: error.message };
       throw error;
@@ -122,7 +147,7 @@ function toStates(resolved: Map<string, Resolved>, latest: Map<string, JobRow>):
   const states: NodeStates = {};
   for (const [id, entry] of resolved) {
     const row = latest.get(id);
-    const base = { inputHash: entry.inputHash, outputs: entry.outputs, error: entry.error };
+    const base = { inputHash: entry.inputHash, outputs: entry.outputs, error: entry.error, ...(entry.draft ? { draft: true } : {}) };
     if (row && !isTerminal(row.status)) {
       states[id] = { ...base, status: row.status, job: toJobDTO(row) };
     } else if (entry.error) {
@@ -130,7 +155,7 @@ function toStates(resolved: Map<string, Resolved>, latest: Map<string, JobRow>):
     } else if (entry.outputs) {
       const rendered = row?.status === 'completed' && row.inputHash === entry.inputHash;
       states[id] = { ...base, status: rendered ? 'completed' : 'cached', job: row ? toJobDTO(row) : null };
-    } else if (row?.status === 'error' && row.inputHash === entry.inputHash) {
+    } else if (row?.status === 'error' && (row.inputHash === entry.inputHash || (row.draft && row.inputHash === entry.draftHash))) {
       states[id] = { ...base, status: 'error', error: row.errorMessage, job: toJobDTO(row) };
     } else {
       states[id] = { ...base, status: 'idle', job: null };
@@ -160,7 +185,7 @@ function fold(states: NodeStates, resolved: Map<string, Resolved>): NodeStates {
 
 export async function graphStates(projectId: string, graph: Graph): Promise<NodeStates> {
   const [resolved, latest] = await Promise.all([
-    unfold(graph).then((expansion) => resolveGraph(projectId, expansion)),
+    unfold(graph).then((expansion) => resolveGraph(projectId, expansion, 'view')),
     latestJobs(projectId),
   ]);
   return fold(toStates(resolved, latest), resolved);
@@ -169,7 +194,7 @@ export async function graphStates(projectId: string, graph: Graph): Promise<Node
 export async function startRun(
   projectId: string,
   graph: Graph,
-  options: { targets: string[]; force: boolean },
+  options: { targets: string[]; force: boolean; draft?: boolean },
 ): Promise<{ runId: string | null; issues: GraphIssue[]; nodes: NodeStates }> {
   const expansion = await unfold(graph);
   const flat = expansion.graph;
@@ -177,7 +202,8 @@ export async function startRun(
   const targets = options.targets.filter((id) => known.has(id));
   const wanted = withAncestors(flat, targets.length > 0 ? targets : known);
   const forced = new Set(options.force ? targets : []);
-  const resolved = await resolveGraph(projectId, expansion, forced);
+  const draft = options.draft ?? false;
+  const resolved = await resolveGraph(projectId, expansion, draft ? 'draft' : 'real', forced);
 
   const issues: GraphIssue[] = [];
   const broken: string[] = [];
@@ -217,8 +243,10 @@ export async function startRun(
       paramsJson: node.params,
       bindingsJson: bindings,
       dependsOn: [...new Set(dependsOn)],
-      remote: registry.of(node)!.runtime === 'remote',
+      // A draft waits for nobody else: its stand-ins are rendered here, one at a time.
+      remote: !draft && registry.of(node)!.runtime === 'remote',
       force: forced.has(ownerOf(node.id)),
+      draft,
       inputHash: entry.inputHash,
       status: dependsOn.length > 0 ? 'waiting' : 'queued',
     });

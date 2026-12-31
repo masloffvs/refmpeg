@@ -272,11 +272,12 @@ function handleEvent(s: Session, event: ProjectEvent): void {
 
 /* ── Runs ────────────────────────────────────────────────────────────────── */
 
-export async function run(targets: string[] = [], force = false): Promise<void> {
+/** A draft pays no provider: nodes that would are given free stand-ins. */
+export async function run(targets: string[] = [], force = false, draft = false): Promise<void> {
   const s = session;
   if (!s || !(await save(s))) return;
   try {
-    const result = await api.run(s.projectId, targets, force);
+    const result = await api.run(s.projectId, targets, force, draft);
     applyStates(result.nodes);
     if (result.runId) return;
     const issue = result.issues[0];

@@ -161,6 +161,13 @@ export async function askTopics(
   if (names.length === 0 && lines.length < params.topics) {
     throw new NodeError(`Фраз всего: ${lines.length}, на ${params.topics} тем не разложить`);
   }
+  // A draft asks nobody: the lines are dealt out in even runs, in their order.
+  if (ctx.draft) {
+    return {
+      titles: Array.from({ length: params.topics }, (_, i) => names[i] ?? `DRAFT RENDER ${i + 1}`),
+      topics: lines.map((_, i) => Math.floor((i * params.topics) / lines.length) + 1),
+    };
+  }
   const service = params.service as Service;
   const answer = await ctx.callModel({
     ...request(service, params.model.trim() || SERVICES[service].model, instruction(params.topics, names), lines.map((line, i) => `${i + 1} ${line}`).join('\n')),
@@ -176,6 +183,7 @@ export async function askTopics(
 export const TopicSplitterNode = defineNode({
   id: 'ai.topic-splitter',
   runtime: 'remote',
+  draftsItself: true,
   meta: {
     title: 'Topic Splitter',
     category: 'ai',

@@ -12,6 +12,7 @@ export const toJobDTO = (row: JobRow): JobDTO => ({
   id: row.id,
   runId: row.runId,
   nodeId: row.nodeId,
+  draft: row.draft,
   status: row.status,
   progress: row.progress,
   inputHash: row.inputHash,

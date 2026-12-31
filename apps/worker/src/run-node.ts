@@ -5,7 +5,7 @@ import { isMediaArtifact, NodeError, type Artifact, type MediaArtifact } from '@
 import { FFmpegCommand } from '@remppeg/node-sdk/ffmpeg';
 import { OUTPUT_TYPE, registry } from '@remppeg/nodes';
 import {
-  advanceRun, createInvocation, db, execute, executeInline, findCached, jobs, loadModels, mediaAssets,
+  advanceRun, createInvocation, db, draftOf, execute, executeInline, findCached, jobs, loadModels, mediaAssets,
   openLibraryClip, openLibrarySound, publishJob, saveCached, settleJob, storage, type JobRow,
 } from '@remppeg/infra';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -15,6 +15,7 @@ import { acquireLock } from './lock.ts';
 import { runMl } from './ml.ts';
 import { remoteCalls } from './remote.ts';
 import { renderProject } from './remotion.ts';
+import { speak } from './speak.ts';
 
 export const WORKER_NAME = hostname();
 const PUBLISH_EVERY = 150;
@@ -51,7 +52,7 @@ async function loadInvocation(job: JobRow) {
     const rows = await db.select().from(mediaAssets).where(inArray(mediaAssets.id, wanted));
     for (const row of rows) if (row.metadataJson) assets.set(row.id, row.metadataJson);
   }
-  return createInvocation(definition, job.paramsJson, bound, (id) => assets.get(id));
+  return createInvocation(definition, job.paramsJson, bound, (id) => assets.get(id), { draft: job.draft });
 }
 
 /** Runs one job. Throws only when BullMQ should retry; user-facing failures are settled here. */
@@ -71,7 +72,14 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
   const dir = `/tmp/job-${job.id}`;
   let lock: Awaited<ReturnType<typeof acquireLock>> = null;
   try {
-    const invocation = await loadInvocation(job);
+    let invocation = await loadInvocation(job);
+    const standIn = job.draft ? draftOf(invocation) : null;
+    if (standIn) {
+      // A real result that is already there costs nothing and beats any stand-in.
+      const real = job.force ? null : await findCached(invocation.inputHash);
+      if (real) return await settleJob(job, { status: 'cached', inputHash: invocation.inputHash, outputs: real });
+      invocation = standIn;
+    }
     const { definition, inputHash } = invocation;
     const finish = (status: 'completed' | 'cached', outputs: Awaited<ReturnType<typeof execute>>) =>
       settleJob(job, { status, inputHash, outputs });
@@ -114,7 +122,11 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
         signal,
         tempFile,
         reportProgress: report,
-        callModel: remote.callModel,
+        // Whatever a node makes of the flag, a draft render never reaches a provider.
+        callModel: job.draft
+          ? async () => { throw new NodeError('В черновом рендере платные запросы запрещены'); }
+          : remote.callModel,
+        speak: (text) => speak(text, { signal, tempFile }),
         download: remote.download,
         renderProject: (render) => renderProject(render, { signal, tempFile, report }),
         ml: (task) => runMl(task, { signal, tempFile, report }),
@@ -147,7 +159,8 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
     });
     signal.throwIfAborted();
     await saveCached(inputHash, definition.id, outputs);
-    if (definition.runtime === 'remote') await remote.forget();
+    // A paid request that a draft stood in for may still be on its way to a real render.
+    if (definition.runtime === 'remote' && !job.draft) await remote.forget();
     await finish('completed', outputs);
   } catch (error) {
     if (signal.aborted) return;

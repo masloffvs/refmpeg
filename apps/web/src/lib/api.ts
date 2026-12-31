@@ -48,8 +48,8 @@ export const api = {
   saveGraph: (id: string, graph: Graph, viewport: Viewport | null, base?: string) =>
     request<NodeStates>('PUT', `/projects/${id}/graph`, { graph, viewport, base }),
   state: (id: string) => request<NodeStates>('GET', `/projects/${id}/state`),
-  run: (id: string, targets: string[], force: boolean) =>
-    request<RunResultDTO>('POST', `/projects/${id}/runs`, { targets, force }),
+  run: (id: string, targets: string[], force: boolean, draft: boolean) =>
+    request<RunResultDTO>('POST', `/projects/${id}/runs`, { targets, force, draft }),
   cancel: (id: string) => request<{ canceled: number }>('DELETE', `/projects/${id}/runs`),
   jobs: (id: string) => request<JobDTO[]>('GET', `/projects/${id}/jobs`),
 
