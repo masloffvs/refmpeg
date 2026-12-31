@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { CharacterValue, CharacterView, MediaFile, ModelCall, ProcessingContext } from '@remppeg/node-sdk';
-import { registry } from '../src/index.ts';
+import { photoPrompts, registry } from '../src/index.ts';
 import { pickPhotos, SCENE_MODELS, sceneModel, scenePrompt, type SceneProvider } from '../src/character/index.ts';
 
 const picture = (path: string, width = 1000, height = 1000): MediaFile<'image'> => ({
@@ -108,6 +108,22 @@ describe('a character in a scene', () => {
     expect(check({ model: 'gemini-3.1-flash-lite-image', size: '4K' })).toBe('Nano Banana 2 Lite не умеет 4K');
     expect(check({ provider: 'replicate', model: 'bytedance/seedream-4', aspectRatio: '4:5' })).toBe('Seedream 4 не умеет 4:5');
   });
+});
+
+test('every view of a character has a prompt of its own, in English', () => {
+  const prompts = photoPrompts(' red hair, green eyes ');
+  expect(prompts.map((one) => one.view)).toEqual(['face', 'front', 'full', 'quarter', 'profile', 'back', 'other']);
+  expect(new Set(prompts.map((one) => one.prompt)).size).toBe(7);
+  for (const { prompt } of prompts) {
+    expect(prompt).toContain('The character: red hair, green eyes');
+    expect(prompt).not.toMatch(/[а-яё]/i);
+  }
+  // The face comes from words; the others are told to keep to it.
+  expect(prompts[0]!.prompt).not.toContain('same person');
+  expect(prompts[1]!.prompt).toContain('same person');
+  expect(photoPrompts('', { hasPhotos: true, views: ['face'] })).toHaveLength(1);
+  expect(photoPrompts('', { hasPhotos: true, views: ['face'] })[0]!.prompt).toContain('same person');
+  expect(photoPrompts('', { views: ['face'] })[0]!.prompt).not.toContain('The character:');
 });
 
 test('the node "Персонаж" passes its character on', async () => {

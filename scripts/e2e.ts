@@ -460,6 +460,56 @@ async function turned(source: File, orientation: number): Promise<File> {
   return new File([new Uint8Array([...bytes.slice(0, 2), ...exif, ...bytes.slice(2)])], source.name);
 }
 
+/** An agent makes an actor of its own: the prompts for every view and the photos out of the editor. */
+async function agentActor(p: Project, source: File) {
+  const run = crypto.randomUUID().slice(0, 8);
+  const client = new Client({ name: 'e2e', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', WEB)));
+  const tool = async <T = any>(name: string, args: Record<string, unknown> = {}, refused = false): Promise<T> => {
+    const result = await client.callTool({ name, arguments: args });
+    const text = (result.content as { text: string }[])[0]!.text;
+    if (Boolean(result.isError) !== refused) throw new Error(`${name} → ${text}`);
+    return (text.startsWith('{') || text.startsWith('[') ? JSON.parse(text) : text) as T;
+  };
+  let id: string | undefined;
+  try {
+    const made = await tool('create_character', { name: `e2e agent actor ${run}`, description: `short black hair, ${run}` });
+    id = made.id as string;
+    const prompts = await tool<any[]>('character_photo_prompts', { character: id });
+    check('mcp actor: every view has an English prompt of its own', prompts.length === 7 && new Set(prompts.map((one) => one.prompt)).size === 7
+      && prompts.every((one) => one.prompt.includes(run) && one.aspectRatio && one.have === 0), prompts);
+
+    const asset = await p.upload(source);
+    await p.save(build(
+      ['place', 'source.image', { asset: asset.id }],
+      ['sketch', 'ai.nano-banana', { prompt: `sketch ${run}`, account: null }],
+    ));
+    await p.run(['sketch'], false, true);
+    const draft = await tool('add_character_photos', { character: id, photos: [{ view: 'front', result: { project: p.id, node: 'sketch' } }] }, true);
+    check('mcp actor: a draft stand-in is not taken for a photo', draft.error.includes('draft'), draft);
+
+    const filled = await tool('add_character_photos', {
+      character: id,
+      photos: [{ view: 'face', file: asset.id }, { view: 'full', result: { project: p.id, node: 'place' } }],
+    });
+    check('mcp actor: photos come from a file and from a result of a node', filled.photos.length === 2
+      && filled.photos.every((photo: any) => photo.status === 'ready') && filled.photos[0].view === 'face', filled);
+    const shown = await fetch(filled.photos[0].url);
+    check('mcp actor: a photo is downloaded by its link', shown.ok && shown.headers.get('content-type') === 'image/jpeg', shown.status);
+    const after = await tool<any[]>('character_photo_prompts', { character: id, views: ['face'] });
+    check('mcp actor: with photos there the face is told to keep to them', after[0].have === 1 && after[0].prompt.includes('same person'), after);
+
+    const renamed = await tool('update_character', { character: id, name: `e2e renamed actor ${run}` });
+    const trimmed = await tool('remove_character_photos', { character: id, photos: [filled.photos[1].id] });
+    const listed = (await tool<any[]>('list_characters')).find((one) => one.id === id);
+    check('mcp actor: it is renamed, a photo is removed and the list shows it', renamed.name.includes('renamed') && trimmed.photos.length === 1
+      && listed?.name === renamed.name && listed.photos.length === 1, [renamed, trimmed, listed]);
+  } finally {
+    await client.close();
+    if (id) await fetch(`${WEB}/api/characters/${id}`, { method: 'DELETE' });
+  }
+}
+
 /** An actor made in the character editor and drawn in scenes by projects. */
 async function characters(p: Project, mock: Mock | null, place: File) {
   const run = crypto.randomUUID().slice(0, 8);
@@ -2059,6 +2109,7 @@ await Promise.all([
   scenario('calls', (p) => calls(p, clip!, tone!)),
   scenario('mcp', (p) => agent(p, clip!)),
   scenario('character', (p) => characters(p, mock, picture!)),
+  scenario('mcp actor', (p) => agentActor(p, picture!)),
   ...(mock ? [
     scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock)),
     scenario('draft', (p) => drafts(p, mock, picture!, tone!)),

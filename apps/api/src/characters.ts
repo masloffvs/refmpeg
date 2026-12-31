@@ -6,10 +6,12 @@ import {
   completePhotoSchema, createCharacterSchema, createPhotoSchema, MAX_CHARACTER_PHOTOS, updateCharacterSchema,
   updatePhotoSchema, type CharacterDTO,
 } from '@remppeg/protocol';
+import type { CharacterView, MediaArtifact } from '@remppeg/node-sdk';
 import { and, eq, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { Refusal } from './store.ts';
 import { signCharacter } from './urls.ts';
 
 async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
@@ -18,7 +20,7 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
   throw new HTTPException(400, { message: parsed.error.issues[0]?.message ?? 'Неверный запрос' });
 }
 
-const notFound = (what: string) => new HTTPException(404, { message: `${what} не найден` });
+const notFound = (what: string) => new Refusal(`${what} не найден`, 404);
 
 function uuidParam(c: Context, what: string): string {
   const id = c.req.param('id');
@@ -30,7 +32,7 @@ export async function listCharacters(): Promise<CharacterDTO[]> {
   return (await loadCharacterRows()).map(({ row, photos }) => signCharacter(toCharacterDTO(row, photos)));
 }
 
-async function getCharacter(id: string): Promise<CharacterDTO> {
+export async function getCharacter(id: string): Promise<CharacterDTO> {
   const [found] = await loadCharacterRows([id]);
   if (!found) throw notFound('Персонаж');
   return signCharacter(toCharacterDTO(found.row, found.photos));
@@ -46,23 +48,71 @@ async function getPhoto(c: Context) {
 const touch = (characterId: string) =>
   db.update(characters).set({ updatedAt: new Date() }).where(eq(characters.id, characterId));
 
+export async function createCharacter(values: { name: string; description?: string | undefined }): Promise<CharacterDTO> {
+  const [row] = await db.insert(characters).values(values).returning();
+  return toCharacterDTO(row!, []);
+}
+
+export async function updateCharacter(id: string, changes: { name?: string | undefined; description?: string | undefined }): Promise<CharacterDTO> {
+  const [row] = await db.update(characters).set({ ...changes, updatedAt: new Date() }).where(eq(characters.id, id)).returning();
+  if (!row) throw notFound('Персонаж');
+  return getCharacter(id);
+}
+
+async function makeRoom(characterId: string, more: number): Promise<void> {
+  const [counted] = await db
+    .select({ count: sql<number>`count(*)`.mapWith(Number) })
+    .from(characterPhotos)
+    .where(eq(characterPhotos.characterId, characterId));
+  if (counted!.count + more > MAX_CHARACTER_PHOTOS) {
+    throw new Refusal(`Больше ${MAX_CHARACTER_PHOTOS} фото у персонажа не бывает: удалите лишние`, 409);
+  }
+}
+
+/**
+ * Makes photos out of pictures the editor holds already, such as results of nodes. Each is copied,
+ * so that it stays when its source goes, and is prepared like an uploaded one.
+ */
+export async function addPhotos(
+  characterId: string,
+  pictures: readonly { view: CharacterView; name: string; artifact: MediaArtifact }[],
+): Promise<string[]> {
+  await getCharacter(characterId);
+  await makeRoom(characterId, pictures.length);
+  const added: string[] = [];
+  for (const { view, name, artifact } of pictures) {
+    const id = crypto.randomUUID();
+    const s3Key = `${characterPrefix(characterId, id)}/source${artifact.s3Key.slice(artifact.s3Key.lastIndexOf('.'))}`;
+    await storage.copy(artifact.s3Key, s3Key);
+    await db.insert(characterPhotos).values({ id, characterId, name, view, s3Key, size: artifact.info.size, status: 'processing' });
+    await queue.add('character.ingest', { photoId: id }, { jobId: `photo-${id}` });
+    added.push(id);
+  }
+  await touch(characterId);
+  return added;
+}
+
+export async function removePhoto(characterId: string, photoId: string): Promise<void> {
+  const gone = await db
+    .delete(characterPhotos)
+    .where(and(eq(characterPhotos.id, photoId), eq(characterPhotos.characterId, characterId)))
+    .returning();
+  if (gone.length === 0) throw notFound('Фото');
+  await storage.removePrefix(`${characterPrefix(characterId, photoId)}/`);
+  await touch(characterId);
+}
+
 export const characterRoutes = new Hono();
 
 characterRoutes.get('/characters', async (c) => c.json(await listCharacters()));
 
-characterRoutes.post('/characters', async (c) => {
-  const [row] = await db.insert(characters).values(await body(c, createCharacterSchema)).returning();
-  return c.json(toCharacterDTO(row!, []), 201);
-});
+characterRoutes.post('/characters', async (c) => c.json(await createCharacter(await body(c, createCharacterSchema)), 201));
 
 characterRoutes.get('/characters/:id', async (c) => c.json(await getCharacter(uuidParam(c, 'Персонаж'))));
 
 characterRoutes.patch('/characters/:id', async (c) => {
   const id = uuidParam(c, 'Персонаж');
-  const changes = await body(c, updateCharacterSchema);
-  const [row] = await db.update(characters).set({ ...changes, updatedAt: new Date() }).where(eq(characters.id, id)).returning();
-  if (!row) throw notFound('Персонаж');
-  return c.json(await getCharacter(id));
+  return c.json(await updateCharacter(id, await body(c, updateCharacterSchema)));
 });
 
 characterRoutes.delete('/characters/:id', async (c) => {
@@ -77,13 +127,7 @@ characterRoutes.delete('/characters/:id', async (c) => {
 characterRoutes.post('/characters/:id/photos', async (c) => {
   const { id: characterId } = await getCharacter(uuidParam(c, 'Персонаж'));
   const { name, size, view } = await body(c, createPhotoSchema);
-  const [counted] = await db
-    .select({ count: sql<number>`count(*)`.mapWith(Number) })
-    .from(characterPhotos)
-    .where(eq(characterPhotos.characterId, characterId));
-  if (counted!.count >= MAX_CHARACTER_PHOTOS) {
-    throw new HTTPException(409, { message: `У персонажа уже ${MAX_CHARACTER_PHOTOS} фото: удалите лишние` });
-  }
+  await makeRoom(characterId, 1);
   const id = crypto.randomUUID();
   const extension = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1]?.toLowerCase() ?? 'bin';
   const s3Key = `${characterPrefix(characterId, id)}/source.${extension}`;
@@ -117,8 +161,6 @@ characterRoutes.patch('/character-photos/:id', async (c) => {
 
 characterRoutes.delete('/character-photos/:id', async (c) => {
   const photo = await getPhoto(c);
-  await db.delete(characterPhotos).where(eq(characterPhotos.id, photo.id));
-  await storage.removePrefix(`${characterPrefix(photo.characterId, photo.id)}/`);
-  await touch(photo.characterId);
+  await removePhoto(photo.characterId, photo.id);
   return c.json(await getCharacter(photo.characterId));
 });

@@ -7,12 +7,15 @@ import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import {
   cancelRuns, db, listKeyAccounts, listModels, mediaAssets, projects, runs, toAssetDTO, type ProjectRow,
 } from '@remppeg/infra';
-import { graphRevision, graphSchema, NODE_CATEGORIES, NodeError, type Graph, type NodeCategory } from '@remppeg/node-sdk';
-import { CALL_PREFIX, callableDefinition, callableOf, defineStored, registry } from '@remppeg/nodes';
-import { MAX_UPLOAD_BYTES, type NodeStates } from '@remppeg/protocol';
+import {
+  characterViewSchema, graphRevision, graphSchema, NODE_CATEGORIES, NodeError,
+  type CharacterView, type Graph, type MediaArtifact, type NodeCategory,
+} from '@remppeg/node-sdk';
+import { CALL_PREFIX, callableDefinition, callableOf, defineStored, photoPrompts, registry } from '@remppeg/nodes';
+import { MAX_UPLOAD_BYTES, updateCharacterSchema, type CharacterDTO, type NodeStates } from '@remppeg/protocol';
 import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { listCharacters } from '../characters.ts';
+import { addPhotos, createCharacter, getCharacter, listCharacters, removePhoto, updateCharacter } from '../characters.ts';
 import { graphStates, startRun } from '../planner.ts';
 import { activeRenders } from '../renders.ts';
 import { deleteReview, listReviews, requestReview } from '../reviews.ts';
@@ -41,7 +44,9 @@ Components (subprojects): a project with the nodes "project.input" (Input Reques
 
 Ports are addressed as "nodeId.port". Folders only group nodes on the canvas and change nothing about rendering.
 
-Characters are actors described once in the character editor (photos and looks), shared by all projects. A "character.actor" node takes one by the id from list_characters; "character.scene" draws them in a scene. Making and editing characters is the person's job.
+Characters are actors described once (photos by view and looks in words), shared by all projects and shown to the person on the page "Персонажи". A "character.actor" node takes one by its id; "character.scene" draws them in a scene.
+
+To make one from scratch: create_character with the looks in English → character_photo_prompts gives a prompt for every view → draw the face with "ai.nano-banana" and add it with add_character_photos → draw the other views with "character.actor" → "character.scene" (the prompt and aspectRatio of the view), so that it stays the same person → add all of them in one add_character_photos call. Adding a photo changes the character, so the scenes drawn from it show no result until rendered again. Drawing costs money: ask the user first. Deleting a character is the person's job.
 
 Files cannot be sent through these tools: upload_file gives a URL to PUT the bytes to, then finish_upload; put the file id into the "asset" param of a source node.
 
@@ -103,6 +108,59 @@ async function commit(projectId: string, change: (graph: Graph) => Graph): Promi
   }
 }
 
+/* ── Characters ──────────────────────────────────────────────────────────── */
+
+const characterSummary = ({ id, name, description, photos }: CharacterDTO, origin: string) => ({
+  id,
+  name,
+  description,
+  photos: photos.map(({ id: photo, view, status, error, artifact }) => ({
+    id: photo,
+    view,
+    status,
+    ...(error ? { error } : {}),
+    ...(artifact && 'url' in artifact && artifact.url ? { url: `${origin}${artifact.url}` } : {}),
+  })),
+});
+
+interface PictureSource {
+  view: CharacterView;
+  file?: string | undefined;
+  result?: { project: string; node: string; output?: string | undefined } | undefined;
+}
+
+/** The picture an agent points at: a file of a project, or what a node shows now. */
+async function pictureOf({ view, file, result }: PictureSource): Promise<{ view: CharacterView; name: string; artifact: MediaArtifact }> {
+  if (!file === !result) throw new EditError(`Name the picture of "${view}" by "file" or by "result", one of the two`);
+  if (file) {
+    const [row] = await db.select().from(mediaAssets).where(eq(mediaAssets.id, file));
+    if (!row) throw new Refusal(`No file ${file}. See list_files`, 404);
+    if (row.status !== 'ready' || !row.metadataJson) throw new Refusal(`File ${file} is not ready`, 409);
+    if (row.metadataJson.kind !== 'image') throw new EditError(`File ${file} is not a picture`);
+    return { view, name: row.name, artifact: row.metadataJson };
+  }
+  const { project, node, output } = result!;
+  const row = await projectRow(project);
+  if (!row.graphJson.nodes.some((one) => one.id === node)) throw new Refusal(`No node ${node}`, 404);
+  const state = (await graphStates(project, row.graphJson))[node];
+  const pictures = Object.entries(state?.outputs ?? {}).flatMap(([name, artifact]) =>
+    (!output || name === output) && artifact.kind === 'image' ? [artifact] : []);
+  if (state?.draft) throw new Refusal(`Node ${node} shows a draft stand-in, not a picture of the character. Render it with run_project`, 409);
+  if (pictures.length === 0) throw new Refusal(`Node ${node} has no rendered picture${output ? ` in "${output}"` : ''}. Render it first`, 409);
+  if (pictures.length > 1) throw new EditError(`Node ${node} has several pictures: name one in "output"`);
+  const [artifact] = pictures as [MediaArtifact];
+  return { view, name: `${node}${artifact.s3Key.slice(artifact.s3Key.lastIndexOf('.'))}`, artifact };
+}
+
+/** Photos are prepared by a worker: the answer waits for it, so that a bad picture is told at once. */
+async function prepared(id: string, photos: readonly string[]): Promise<CharacterDTO> {
+  for (const until = Date.now() + 60_000; ; await Bun.sleep(POLL)) {
+    const character = await getCharacter(id);
+    const busy = character.photos.some((photo) => photos.includes(photo.id) && photo.status === 'processing');
+    if (!busy || Date.now() >= until) return character;
+  }
+}
+
 /* ── Tools ───────────────────────────────────────────────────────────────── */
 
 const json = (value: unknown): CallToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }] });
@@ -119,6 +177,7 @@ async function answer(work: () => Promise<unknown>): Promise<CallToolResult> {
 }
 
 const projectId = z.uuid().describe('Project id from list_projects');
+const characterId = z.uuid().describe('Character id from list_characters');
 const superProjectId = z.uuid().describe('Super project id from list_super_projects');
 const READ = { readOnlyHint: true };
 
@@ -151,15 +210,98 @@ export function buildServer(origin: string): McpServer {
 
   server.registerTool(
     'list_characters',
-    { description: 'Characters made in the character editor. Put an id into the "character" param of a "character.actor" node', inputSchema: z.object({}), annotations: READ },
-    () =>
-      answer(async () =>
-        (await listCharacters()).map(({ id, name, description, photos }) => ({
-          id,
-          name,
-          description,
-          readyPhotos: photos.filter((photo) => photo.status === 'ready').map((photo) => photo.view),
-        }))),
+    { description: 'Characters with their looks and photos. Put an id into the "character" param of a "character.actor" node. A photo url lives 12 hours', inputSchema: z.object({}), annotations: READ },
+    () => answer(async () => (await listCharacters()).map((character) => characterSummary(character, origin))),
+  );
+
+  server.registerTool(
+    'create_character',
+    {
+      description: 'A new character, without photos yet. Write the description yourself in English when the person does not dictate it: image models follow it best',
+      inputSchema: z.object({
+        name: updateCharacterSchema.shape.name.unwrap().describe('In the language of the person'),
+        description: updateCharacterSchema.shape.description.describe('Looks: age, build, hair, eyes, skin, distinctive marks, usual clothes'),
+      }),
+    },
+    (values) => answer(async () => characterSummary(await createCharacter(values), origin)),
+  );
+
+  server.registerTool(
+    'update_character',
+    {
+      description: 'Changes the name or the description of a character. A new description renders its scenes anew',
+      inputSchema: z.object({ character: characterId, ...updateCharacterSchema.shape }),
+      annotations: { idempotentHint: true },
+    },
+    ({ character, ...changes }) => answer(async () => characterSummary(await updateCharacter(character, changes), origin)),
+  );
+
+  server.registerTool(
+    'character_photo_prompts',
+    {
+      description:
+        'A separate English prompt for every view of a character (face, front, full, quarter, profile, back, other), with the aspectRatio to draw it in and how many photos of the view there are. Draw the face first; the others need it as a reference',
+      inputSchema: z.object({
+        character: characterId,
+        views: z.array(characterViewSchema).min(1).max(7).optional().describe('All of them by default'),
+        appearance: z.string().max(4000).optional().describe('The looks in English, when the stored description is in another language'),
+      }),
+      annotations: READ,
+    },
+    ({ character, views, appearance }) =>
+      answer(async () => {
+        const { description, photos } = await getCharacter(character);
+        const ready = photos.filter((photo) => photo.status === 'ready');
+        const looks = appearance ?? description;
+        if (!looks.trim() && ready.length === 0) {
+          throw new EditError('The character has neither a description nor photos: describe them with update_character first');
+        }
+        return photoPrompts(looks, { hasPhotos: ready.length > 0, ...(views ? { views } : {}) })
+          .map((prompt) => ({ ...prompt, have: ready.filter((photo) => photo.view === prompt.view).length }));
+      }),
+  );
+
+  server.registerTool(
+    'add_character_photos',
+    {
+      description:
+        'Adds photos to a character from pictures the editor holds: "result" is what a rendered node shows, "file" is a picture uploaded with upload_file. Give all you have in one call. Waits until they are prepared',
+      inputSchema: z.object({
+        character: characterId,
+        photos: z.array(z.object({
+          view: characterViewSchema.describe('What the picture shows'),
+          file: z.uuid().optional().describe('File id from list_files or upload_file'),
+          result: z.object({
+            project: projectId,
+            node: z.string(),
+            output: z.string().optional().describe('Needed when the node has several pictures'),
+          }).optional(),
+        })).min(1).max(10),
+      }),
+    },
+    ({ character, photos }) =>
+      answer(async () => {
+        await learn();
+        // All are found before the first is added: adding one changes what the scenes of this character show.
+        const pictures = [];
+        for (const source of photos) pictures.push(await pictureOf(source));
+        const added = await addPhotos(character, pictures);
+        return characterSummary(await prepared(character, added), origin);
+      }),
+  );
+
+  server.registerTool(
+    'remove_character_photos',
+    {
+      description: 'Deletes photos of a character for good, for example a failed drawing that was replaced',
+      inputSchema: z.object({ character: characterId, photos: z.array(z.uuid()).min(1).max(30).describe('Photo ids from list_characters') }),
+      annotations: { destructiveHint: true },
+    },
+    ({ character, photos }) =>
+      answer(async () => {
+        for (const photo of photos) await removePhoto(character, photo);
+        return characterSummary(await getCharacter(character), origin);
+      }),
   );
 
   server.registerTool(
