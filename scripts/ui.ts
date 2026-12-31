@@ -153,7 +153,7 @@ try {
     const title = `review ${NAME.slice(3)}`;
     const sent = await client.callTool({
       name: 'request_review',
-      arguments: { project: id, node: graph.nodes.find((one) => one.type === 'video.color-grade')!.id, title, note: 'Проверь цвет' },
+      arguments: { project: id, node: graph.nodes.find((one) => one.type === 'color.grade')!.id, title, note: 'Проверь цвет' },
     });
     await client.close();
     if (sent.isError) throw new Error(JSON.stringify(sent.content));
