@@ -1,6 +1,6 @@
 import type { Artifact, Graph, MediaArtifact, MediaKind } from '@remppeg/node-sdk';
 import type { StoredManifest } from '@remppeg/nodes';
-import type { AssetStatus, JobStatus, ProviderId, RunStatus, Viewport } from '@remppeg/protocol';
+import type { AssetStatus, JobStatus, ProjectRole, ProviderId, ReviewStatus, RunStatus, Viewport } from '@remppeg/protocol';
 import { relations, sql } from 'drizzle-orm';
 import {
   bigint, boolean, index, integer, jsonb, pgTable, real, text, timestamp, uuid,
@@ -26,6 +26,7 @@ export const projects = pgTable('projects', {
   name: text('name').notNull(),
   /** Null when it is in no super project; deleting one leaves its projects. */
   superProjectId: uuid('super_project_id').references(() => superProjects.id, { onDelete: 'set null' }),
+  role: text('role').$type<ProjectRole>(),
   graphJson: jsonb('graph_json').$type<Graph>().notNull(),
   viewport: jsonb('viewport').$type<Viewport>(),
   createdAt: createdAt(),
@@ -112,6 +113,29 @@ export const jobs = pgTable(
   ],
 );
 
+/** Rendered files that wait for a person to judge them, or were judged. */
+export const reviews = pgTable(
+  'reviews',
+  {
+    id: id(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    nodeId: text('node_id').notNull(),
+    output: text('output').notNull(),
+    title: text('title').notNull(),
+    note: text('note').notNull().default(''),
+    draft: boolean('draft').notNull().default(false),
+    status: text('status').$type<ReviewStatus>().notNull().default('pending'),
+    comment: text('comment').notNull().default(''),
+    /** Its keys lie under `reviews/<project>/`: the cache and its cleanup do not reach them. */
+    artifact: jsonb('artifact').$type<MediaArtifact>().notNull(),
+    createdAt: createdAt(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+  },
+  (t) => [index('reviews_project_idx').on(t.projectId)],
+);
+
 export const nodeCache = pgTable('node_cache', {
   inputHash: text('input_hash').primaryKey(),
   nodeType: text('node_type').notNull(),
@@ -178,4 +202,5 @@ export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type JobRow = typeof jobs.$inferSelect;
 export type AssetRow = typeof mediaAssets.$inferSelect;
 export type ProjectRow = typeof projects.$inferSelect;
+export type ReviewRow = typeof reviews.$inferSelect;
 export type SuperProjectRow = typeof superProjects.$inferSelect;

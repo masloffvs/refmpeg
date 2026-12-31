@@ -79,10 +79,14 @@ export interface SuperProjectDTO {
   createdAt: string;
 }
 
+/** Where a project stands in the chain of its super project: where it begins, or what comes out of it. */
+export type ProjectRole = 'entry' | 'final';
+
 export interface ProjectSummaryDTO {
   id: string;
   name: string;
   superProjectId: string | null;
+  role: ProjectRole | null;
   nodeCount: number;
   thumbUrl: string | null;
   updatedAt: string;
@@ -91,11 +95,47 @@ export interface ProjectDTO {
   id: string;
   name: string;
   superProjectId: string | null;
+  role: ProjectRole | null;
   graph: z.infer<typeof graphSchema>;
   viewport: Viewport | null;
   updatedAt: string;
 }
 export type NodeStates = Record<string, NodeStateDTO>;
+
+/** A project that is rendering now, over all its runs that are not over. */
+export interface RenderDTO {
+  projectId: string;
+  /** Nodes that are through, of those this render takes. */
+  done: number;
+  total: number;
+  /** 0–100 over all of them. */
+  progress: number;
+  draft: boolean;
+  /** Titles of the nodes being rendered at this moment. */
+  running: string[];
+}
+
+export type ReviewStatus = 'pending' | 'approved' | 'rejected';
+
+/** A rendered file that an agent handed to the person to judge. It is a copy that nothing else removes. */
+export interface ReviewDTO {
+  id: string;
+  projectId: string;
+  projectName: string;
+  superProjectId: string | null;
+  nodeId: string;
+  title: string;
+  /** What the agent said about it. */
+  note: string;
+  draft: boolean;
+  status: ReviewStatus;
+  /** What the person said about it. */
+  comment: string;
+  artifact: ArtifactDTO;
+  downloadUrl: string;
+  createdAt: string;
+  decidedAt: string | null;
+}
 
 export interface RunResultDTO {
   runId: string | null;
@@ -284,6 +324,11 @@ const projectName = z.string().trim().min(1, 'Введите название').
 export const createProjectSchema = z.object({ name: projectName, superProjectId: z.uuid().nullable().optional() });
 export const superProjectSchema = z.object({ name: projectName });
 export const moveProjectSchema = z.object({ superProjectId: z.uuid().nullable() });
+export const projectRoleSchema = z.object({ role: z.enum(['entry', 'final']).nullable() });
+export const decideReviewSchema = z.object({
+  status: z.enum(['pending', 'approved', 'rejected']),
+  comment: z.string().trim().max(2000).default(''),
+});
 export const renameProjectSchema = z.object({ name: projectName });
 export const saveGraphSchema = z.object({
   graph: graphSchema,

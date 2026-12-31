@@ -3,8 +3,9 @@
  * means the same file wherever it lies, so nothing that refers to files cares where they are.
  */
 import { S3Client, type S3FilePresignOptions } from 'bun';
-import { copyFile, rm, stat, utimes } from 'node:fs/promises';
-import { extname } from 'node:path';
+import { copyFile, mkdtemp, rm, stat, utimes } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { extname, join } from 'node:path';
 import { env } from './env.ts';
 import {
   disksDir, filePath, findFile, listDisk, listDisks, primaryDisk, removeFromDisks, writeToDisk, type StoredFile,
@@ -88,6 +89,18 @@ export const storage = {
   upload: (path: string, key: string, type: string) => save(key, Bun.file(path), type),
 
   put: (key: string, body: Blob) => save(key, body, body.type || 'application/octet-stream'),
+
+  /** A file of its own with the same bytes, kept where new files are. */
+  async copy(from: string, to: string): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), 'copy-'));
+    try {
+      const path = join(dir, 'file');
+      await storage.download(from, path);
+      await storage.upload(path, to, mimeOf(to));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
 
   async removePrefix(prefix: string): Promise<void> {
     await removeFromDisks(prefix);

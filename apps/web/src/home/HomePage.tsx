@@ -1,14 +1,15 @@
-import type { ProjectSummaryDTO, SuperProjectDTO } from '@remppeg/protocol';
+import type { ProjectRole, ProjectSummaryDTO, SuperProjectDTO } from '@remppeg/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.ts';
 import { formatAgo, plural } from '../lib/format.ts';
+import { usePoll } from '../lib/poll.ts';
 import { navigate } from '../lib/router.ts';
 import { notify, reportError } from '../store/ui.ts';
 import { Button, cx, EmptyState, Icon, IconButton } from '../ui/controls.tsx';
 import { ConfirmDialog } from '../ui/overlays.tsx';
 import { Artwork, EmptyCanvas } from './Artwork.tsx';
 import { starterGraph, starters, type Starter } from './starters.ts';
-import { MoveMenu, NameDialog, PROJECT_DRAG, SuperProjectTiles } from './SuperProjects.tsx';
+import { MoveMenu, NameDialog, PROJECT_DRAG, RenderPanel, RoleMenu, ROLES, SuperProjectTiles } from './SuperProjects.tsx';
 import { Link } from './Workspace.tsx';
 
 function usePreference<T>(name: string, initial: T) {
@@ -43,6 +44,20 @@ export function HomePage({ favorites, superId }: { favorites: boolean; superId?:
   const [sort, setSort] = usePreference('sort', 'updated');
   const [collapsed, setCollapsed] = usePreference('collapsed', false);
   const search = useRef<HTMLInputElement>(null);
+  const [marking, setMarking] = useState<{ project: ProjectSummaryDTO; at: { x: number; y: number } } | null>(null);
+  const [polled] = usePoll(api.renders, 3000);
+  const renders = polled ?? [];
+  const [reviews] = usePoll(api.reviews, 10_000);
+  const waiting = reviews?.filter((review) => review.superProjectId === superId && review.status === 'pending').length ?? 0;
+
+  // A render that ended may have brought a new picture for its card.
+  const rendering = renders.map((render) => render.projectId).sort().join();
+  const before = useRef(rendering);
+  useEffect(() => {
+    const ended = before.current.split(',').some((id) => id && !rendering.includes(id));
+    before.current = rendering;
+    if (ended) api.projects().then(setProjects, () => {});
+  }, [rendering]);
 
   useEffect(() => {
     let active = true;
@@ -98,6 +113,12 @@ export function HomePage({ favorites, superId }: { favorites: boolean; superId?:
       setProjects((all) => all?.map((project) => (project.id === projectId ? { ...project, superProjectId } : project)) ?? null);
     }, reportError);
   };
+  const mark = (projectId: string, role: ProjectRole | null) => {
+    setMarking(null);
+    api.setRole(projectId, role).then(() => {
+      setProjects((all) => all?.map((project) => (project.id === projectId ? { ...project, role } : project)) ?? null);
+    }, reportError);
+  };
   const submitName = (name: string) => {
     const wanted = naming!;
     setNaming(null);
@@ -130,6 +151,27 @@ export function HomePage({ favorites, superId }: { favorites: boolean; superId?:
   );
   if (sort === 'name') visible?.sort((a, b) => a.name.localeCompare(b.name, 'ru', { numeric: true }));
   if (sort === 'oldest') visible?.reverse();
+
+  // In a super project the chain reads from the top: where it begins, the rest, what comes out.
+  const marked = !!superId && !!visible?.some((project) => project.role);
+  const groups = !visible ? []
+    : marked
+      ? [
+          { title: ROLES.entry.section, projects: visible.filter((project) => project.role === 'entry') },
+          { title: 'Между ними', projects: visible.filter((project) => !project.role) },
+          { title: ROLES.final.section, projects: visible.filter((project) => project.role === 'final') },
+        ].filter((group) => group.projects.length > 0)
+      : [{ title: null, projects: visible }];
+
+  const flag = (project: ProjectSummaryDTO, className?: string) => (
+    <IconButton size="sm" label={`Роль проекта «${project.name}»`}
+      icon={project.role ? ROLES[project.role].icon : 'material-symbols:flag-outline-rounded'}
+      onClick={(event) => {
+        const { left, bottom } = event.currentTarget.getBoundingClientRect();
+        setMarking({ project, at: { x: left, y: bottom + 4 } });
+      }}
+      className={cx(className, project.role ? 'text-primary!' : 'pointer-fine:opacity-0 group-hover:opacity-100 focus-visible:opacity-100')} />
+  );
 
   return (
     <main className="flex h-full flex-col">
@@ -184,13 +226,19 @@ export function HomePage({ favorites, superId }: { favorites: boolean; superId?:
             </section>
           )}
           {!favorites && !superId && !term && folders.length > 0 && projects && (
-            <SuperProjectTiles folders={folders} projects={projects} onMove={move} />
+            <SuperProjectTiles folders={folders} projects={projects} renders={renders} onMove={move} />
           )}
+          {folder && projects && <RenderPanel projects={projects.filter((project) => project.superProjectId === folder.id)} renders={renders} />}
           <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2">
             <h1 className="mr-auto flex items-center gap-3 text-title-lg">
               {title}
               {visible && <span className="rounded-full bg-surface-container-high px-2 py-0.5 text-small text-on-surface-variant">{visible.length}</span>}
             </h1>
+            {folder && waiting > 0 && (
+              <Button variant="tonal" icon="material-symbols:rate-review-outline-rounded" onClick={() => navigate(`/review/${folder.id}`)}>
+                На оценку: {waiting}
+              </Button>
+            )}
             {folder && (
               <div className="flex">
                 <IconButton icon="material-symbols:edit-outline-rounded" label="Переименовать суперпроект" onClick={() => setNaming({ rename: true })} />
@@ -258,14 +306,18 @@ export function HomePage({ favorites, superId }: { favorites: boolean; superId?:
               )}
             </div>
           ) : (
+            groups.map((group) => (
+            <section key={group.title ?? 'all'} aria-label={group.title ?? undefined} className="not-first:mt-8">
+            {group.title && <h2 className="mb-3 text-title">{group.title}</h2>}
             <ul className={list ? 'divide-y divide-outline-variant border-y border-outline-variant' : 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-5'}>
-              {visible.map((project) => {
+              {group.projects.map((project) => {
+                const render = renders.find((one) => one.projectId === project.id);
                 const starred = stars.includes(project.id);
                 const home = superId ? undefined : folders.find(({ id }) => id === project.superProjectId);
                 return (
                   <li key={project.id} className="group relative" draggable
                     onDragStart={(event) => event.dataTransfer.setData(PROJECT_DRAG, project.id)}>
-                    <Link href={`/p/${project.id}`} draggable={false} className={cx('state-layer', list ? 'flex items-center gap-4 py-3 pr-28 pl-2' : 'block overflow-hidden rounded-2xl bg-surface-container-low')}>
+                    <Link href={`/p/${project.id}`} draggable={false} className={cx('state-layer', list ? cx('flex items-center gap-4 py-3 pl-2', superId ? 'pr-36' : 'pr-28') : 'block overflow-hidden rounded-2xl bg-surface-container-low')}>
                       <div className={cx('flex shrink-0 items-center justify-center overflow-hidden bg-surface-container text-outline', list ? 'h-10 w-16 rounded-lg' : 'aspect-video', !project.thumbUrl && !list && 'bg-[radial-gradient(var(--color-outline-variant)_1px,transparent_1px)] bg-size-[16px_16px]')}>
                         {project.thumbUrl ? (
                           <img src={project.thumbUrl} alt="" loading="lazy" draggable={false} className="size-full object-cover" />
@@ -276,15 +328,20 @@ export function HomePage({ favorites, superId }: { favorites: boolean; superId?:
                       <div className={cx('min-w-0 grow', !list && 'py-3 pr-28 pl-4')}>
                         <h2 className="truncate text-label" title={project.name}>{project.name}</h2>
                         <p className="mt-0.5 truncate text-small text-on-surface-variant">
+                          {render && <span className="text-primary">Рендерится {render.done}/{render.total} · </span>}
+                          {project.role && !marked && `${ROLES[project.role].name} · `}
                           {home && `${home.name} · `}{plural(project.nodeCount, 'нода', 'ноды', 'нод')} · {formatAgo(project.updatedAt)}
                         </p>
                       </div>
                     </Link>
+                    {/* In a grid the flag sits on the picture, so that the name keeps its room. */}
+                    {superId && !list && <div className="absolute top-2 right-2">{flag(project, 'bg-surface-container-high/90')}</div>}
                     <div className={cx('absolute right-2 flex', list ? 'top-1/2 -translate-y-1/2' : 'bottom-4')}>
                       <IconButton size="sm" selected={starred} label={starred ? 'Убрать из избранного' : 'Добавить в избранное'}
                         icon={starred ? 'material-symbols:star-rounded' : 'material-symbols:star-outline-rounded'}
                         className={starred ? 'bg-transparent! text-primary!' : ''}
                         onClick={() => setStars(starred ? stars.filter((id) => id !== project.id) : [...stars, project.id])} />
+                      {superId && list && flag(project)}
                       <IconButton size="sm" icon="material-symbols:drive-file-move-outline-rounded" label={`Переместить проект «${project.name}»`}
                         onClick={(event) => {
                           // Under the button, so that it works from the keyboard too.
@@ -299,13 +356,19 @@ export function HomePage({ favorites, superId }: { favorites: boolean; superId?:
                 );
               })}
             </ul>
+            </section>
+            ))
           )}
         </div>
       </div>
       {doomed && (
         <ConfirmDialog title="Удалить проект?"
-          text={`«${doomed.name}» и все загруженные в него файлы исчезнут без возможности восстановления.`}
+          text={`«${doomed.name}» со всеми загруженными в него файлами и материалами на оценку исчезнет без возможности восстановления.`}
           action="Удалить" onClose={() => setDoomed(null)} onConfirm={() => remove(doomed)} />
+      )}
+      {marking && (
+        <RoleMenu at={marking.at} current={marking.project.role} onClose={() => setMarking(null)}
+          onPick={(role) => mark(marking.project.id, role)} />
       )}
       {moving && (
         <MoveMenu at={moving.at} folders={folders} current={moving.project.superProjectId} onClose={() => setMoving(null)}

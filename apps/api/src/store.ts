@@ -4,7 +4,7 @@ import {
   type AssetRow, type ProjectRow, type SuperProjectRow,
 } from '@remppeg/infra';
 import { emptyGraph, graphRevision, type Graph } from '@remppeg/node-sdk';
-import { MAX_UPLOAD_BYTES, type Viewport } from '@remppeg/protocol';
+import { MAX_UPLOAD_BYTES, type ProjectRole, type Viewport } from '@remppeg/protocol';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 
 /** An expected "no" whose message is written for whoever asked. */
@@ -66,10 +66,19 @@ export async function moveProjects(ids: readonly string[], superProjectId: strin
   });
 }
 
+/** Like moving, it is not an edit. */
+export async function setProjectRole(id: string, role: ProjectRole | null): Promise<void> {
+  const [row] = await db.update(projects).set({ role }).where(eq(projects.id, id)).returning({ id: projects.id });
+  if (!row) throw new Refusal('Проект не найден', 404);
+}
+
+export const reviewPrefix = (projectId: string) => `reviews/${projectId}/`;
+
 export async function deleteProject(id: string): Promise<void> {
   await cancelRuns({ projectId: id });
   await db.delete(projects).where(eq(projects.id, id));
   await storage.removePrefix(assetPrefix(id));
+  await storage.removePrefix(reviewPrefix(id));
 }
 
 /**

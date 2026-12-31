@@ -1,7 +1,7 @@
 import type { Graph } from '@remppeg/node-sdk';
 import type { Callable, ModelManifest, StoredManifest } from '@remppeg/nodes';
 import type {
-  AssetDTO, CatalogModelDTO, CleanupResultDTO, CleanupSettingsDTO, MediaItemDTO, StorageDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RunResultDTO, SuperProjectDTO,
+  AssetDTO, CatalogModelDTO, CleanupResultDTO, CleanupSettingsDTO, MediaItemDTO, StorageDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectRole, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RenderDTO, ReviewDTO, ReviewStatus, RunResultDTO, SuperProjectDTO,
   SystemDTO, UpdateDTO, Viewport,
 } from '@remppeg/protocol';
 
@@ -41,6 +41,11 @@ export const api = {
   renameSuperProject: (id: string, name: string) => request<SuperProjectDTO>('PATCH', `/super-projects/${id}`, { name }),
   deleteSuperProject: (id: string) => request<void>('DELETE', `/super-projects/${id}`),
   moveProject: (id: string, superProjectId: string | null) => request<void>('PUT', `/projects/${id}/super`, { superProjectId }),
+  setRole: (id: string, role: ProjectRole | null) => request<void>('PUT', `/projects/${id}/role`, { role }),
+  renders: () => request<RenderDTO[]>('GET', '/renders'),
+  reviews: () => request<ReviewDTO[]>('GET', '/reviews'),
+  decideReview: (id: string, status: ReviewStatus, comment: string) => request<ReviewDTO>('PATCH', `/reviews/${id}`, { status, comment }),
+  deleteReview: (id: string) => request<void>('DELETE', `/reviews/${id}`),
   project: (id: string) => request<ProjectDTO>('GET', `/projects/${id}`),
   renameProject: (id: string, name: string) => request<ProjectDTO>('PATCH', `/projects/${id}`, { name }),
   deleteProject: (id: string) => request<void>('DELETE', `/projects/${id}`),

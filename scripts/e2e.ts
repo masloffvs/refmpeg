@@ -10,7 +10,7 @@ import { readPack, writePack } from '../packages/infra/src/sound-pack.ts';
 import { graphRevision, targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
 import { CLIPS, defineModel, formatGraph, recipeSchema, registry, SOUNDS, type ModelManifest } from '../packages/nodes/src/index.ts';
 import type {
-  AssetDTO, CatalogModelDTO, CleanupResultDTO, JobDTO, MediaItemDTO, StorageDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, RunResultDTO,
+  AssetDTO, CatalogModelDTO, CleanupResultDTO, JobDTO, MediaItemDTO, StorageDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, ReviewDTO, RunResultDTO,
   SystemDTO,
 } from '../packages/protocol/src/index.ts';
 import { fixture, mark } from './fixture.ts';
@@ -183,6 +183,33 @@ async function agent(p: Project, clip: File) {
     const run = await tool('run_project', { project: p.id, waitSeconds: 240 });
     const call = run.nodes.find((node: any) => node.id === 'call');
     check('mcp: and the project renders through it', run.status === 'completed' && near(call?.results?.video?.info?.duration, 2), run);
+
+    await tool('set_project_role', { project: p.id, role: 'entry' });
+    await tool('set_project_role', { project: component, role: 'final' });
+    const roles = (await tool<any[]>('list_super_projects')).find((item) => item.id === folder)?.projects;
+    const role = (of: string) => roles?.find((item: any) => item.id === of)?.role;
+    check('mcp: a project is marked as an entry or a final point', role(p.id) === 'entry' && role(component!) === 'final', roles);
+
+    const going = await tool('run_project', { project: p.id, targets: ['call'], force: true, waitSeconds: 0 });
+    const renders = await tool<any[]>('list_renders');
+    check('mcp: what renders now is listed', going.status !== 'running' || renders.some((r) => r.project.id === p.id && r.total >= 1), [going.status, renders]);
+    await tool('run_project', { project: p.id, waitSeconds: 240 });
+
+    const [sent] = await tool<any[]>('request_review', { project: p.id, node: 'call', note: 'look' });
+    const twice = await tool<any[]>('request_review', { project: p.id, node: 'call' });
+    const shown = await fetch(sent.url);
+    check('mcp: a rendered result is handed over to be judged',
+      sent.status === 'pending' && sent.draft === false && shown.ok && twice.length === 1 && twice[0].id === sent.id && twice[0].note === 'look', [sent, twice, shown.status]);
+    const kept_ = (await http<ReviewDTO[]>('GET', '/reviews')).find((item) => item.id === sent.id);
+    check('mcp: it is a copy that the cache does not own', kept_ && 's3Key' in kept_.artifact && kept_.artifact.s3Key.startsWith(`reviews/${p.id}/`), kept_);
+    await http('PATCH', `/reviews/${sent.id}`, { status: 'rejected', comment: 'again, please' });
+    const [verdict] = await tool<any[]>('list_reviews', { project: p.id, status: 'rejected' });
+    check('mcp: the verdict reaches the agent', verdict?.id === sent.id && verdict.comment === 'again, please', verdict);
+    await tool('withdraw_review', { review: sent.id }, true);
+    await http('PATCH', `/reviews/${sent.id}`, { status: 'pending' });
+    await tool('withdraw_review', { review: sent.id });
+    const gone = await fetch(file(shown.url));
+    check('mcp: only a waiting material is withdrawn, with its file', (await tool<any[]>('list_reviews', { project: p.id })).length === 0 && gone.status === 404, gone.status);
 
     await tool('move_projects', { projects: [component], superProject: null });
     await http('PUT', `/projects/${component}/super`, { superProjectId: folder });

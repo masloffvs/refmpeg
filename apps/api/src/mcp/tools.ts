@@ -13,9 +13,11 @@ import { MAX_UPLOAD_BYTES, type NodeStates } from '@remppeg/protocol';
 import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { graphStates, startRun } from '../planner.ts';
+import { activeRenders } from '../renders.ts';
+import { deleteReview, listReviews, requestReview } from '../reviews.ts';
 import {
   announceGraph, completeUpload, createProject, createSuperProject, deleteProject, deleteSuperProject, listSuperProjects,
-  moveProjects, Refusal, renameSuperProject, reserveUpload, superProjectRow, writeGraph,
+  moveProjects, Refusal, renameSuperProject, reserveUpload, setProjectRole, superProjectRow, writeGraph,
 } from '../store.ts';
 import { signAsset, signStates } from '../urls.ts';
 import { describeGraph, describeType } from './describe.ts';
@@ -30,7 +32,9 @@ const INSTRUCTIONS = `remppeg is a node-based video editor: every node is one FF
 
 Work order: list_projects → get_project → list_node_types / describe_node → edit_project → run_project. Changes show up at once in the editor of whoever has the project open.
 
-Super projects are folders of projects. They only group them in the list: calling a component works across them.
+Super projects are folders of projects. They only group them in the list: calling a component works across them. set_project_role marks a project as an entry point (where the work of a super project begins) or a final point (what comes out of it). list_renders tells what is rendering now.
+
+Reviews: the person has a page "На оценку" (for review). When a material is ready to be looked at, a draft or a final render, put it there with request_review. Their verdict and comment are in list_reviews.
 
 Components (subprojects): a project with the nodes "project.input" (Input Request) and "project.output" (Output Response) is a function. Add it to another project as a node of type "project:<projectId>". extract_component turns a part of a project into such a component and replaces the part with a call. Set up the doors by hand with set_params on their "fields" param: [{"name","kind"}].
 
@@ -133,6 +137,7 @@ export function buildServer(origin: string): McpServer {
             id: row.id,
             name: row.name,
             ...(row.superProjectId ? { superProject: { id: row.superProjectId, name: names.get(row.superProjectId) } } : {}),
+            ...(row.role ? { role: row.role } : {}),
             nodes: row.graphJson.nodes.length,
             updatedAt: row.updatedAt.toISOString(),
             ...(component ? { component } : {}),
@@ -155,6 +160,7 @@ export function buildServer(origin: string): McpServer {
           id: row.id,
           name: row.name,
           ...(row.superProjectId ? { superProject: { id: row.superProjectId, name: (await superProjectRow(row.superProjectId)).name } } : {}),
+          ...(row.role ? { role: row.role } : {}),
           ...(component ? { component } : {}),
           ...(calledBy.length > 0 ? { calledBy } : {}),
           ...view(row.graphJson, states),
@@ -173,11 +179,20 @@ export function buildServer(origin: string): McpServer {
     { description: 'Super projects (folders of projects) with what is in each', inputSchema: z.object({}), annotations: READ },
     () =>
       answer(async () => {
-        const rows = await db.select({ id: projects.id, name: projects.name, folder: projects.superProjectId }).from(projects).orderBy(desc(projects.updatedAt));
+        const rows = await db.select({ id: projects.id, name: projects.name, folder: projects.superProjectId, role: projects.role }).from(projects).orderBy(desc(projects.updatedAt));
+        const renders = new Map((await activeRenders()).map((render) => [render.projectId, render]));
         return (await listSuperProjects()).map(({ id, name }) => ({
           id,
           name,
-          projects: rows.filter((row) => row.folder === id).map((row) => ({ id: row.id, name: row.name })),
+          projects: rows.filter((row) => row.folder === id).map((row) => {
+            const render = renders.get(row.id);
+            return {
+              id: row.id,
+              name: row.name,
+              ...(row.role ? { role: row.role } : {}),
+              ...(render ? { rendering: { done: render.done, total: render.total, progress: render.progress, draft: render.draft } } : {}),
+            };
+          }),
         }));
       }),
   );
@@ -232,6 +247,88 @@ export function buildServer(origin: string): McpServer {
       answer(async () => {
         await deleteSuperProject(superProject);
         return { deleted: superProject };
+      }),
+  );
+
+  server.registerTool(
+    'set_project_role',
+    {
+      description: 'Marks a project as an entry point ("entry": the work of its super project begins here) or a final point ("final": what comes out of it). null takes the mark off',
+      inputSchema: z.object({ project: projectId, role: z.enum(['entry', 'final']).nullable() }),
+      annotations: { idempotentHint: true },
+    },
+    ({ project, role }) =>
+      answer(async () => {
+        await setProjectRole(project, role);
+        return { id: project, role };
+      }),
+  );
+
+  server.registerTool(
+    'list_renders',
+    { description: 'Projects that are rendering now, with how far they are', inputSchema: z.object({}), annotations: READ },
+    () =>
+      answer(async () => {
+        await learn();
+        const names = new Map((await db.select({ id: projects.id, name: projects.name }).from(projects)).map((row) => [row.id, row.name]));
+        return (await activeRenders()).map(({ projectId: id, ...render }) => ({ project: { id, name: names.get(id) }, ...render }));
+      }),
+  );
+
+  /** What of a review an agent needs; the link to the file works from where the agent is. */
+  const reviewed = ({ id, projectId: project, projectName, nodeId, title, note, draft, status, comment, artifact, createdAt }: Awaited<ReturnType<typeof listReviews>>[number]) => ({
+    id, project: { id: project, name: projectName }, node: nodeId, title, ...(note ? { note } : {}), draft, status,
+    ...(comment ? { comment } : {}), ...('url' in artifact ? { url: `${origin}${artifact.url}` } : {}), createdAt,
+  });
+
+  server.registerTool(
+    'request_review',
+    {
+      description:
+        'Puts the rendered result of a node (video, picture or sound) on the page "На оценку" for the person to look at and judge. Draft or final: render it first. The page keeps a copy, so later renders do not change it. Mark only what is ready to be looked at',
+      inputSchema: z.object({
+        project: projectId,
+        node: z.string().describe('Id of the node whose result is to be judged'),
+        output: z.string().optional().describe('One output of the node; all its media outputs by default'),
+        title: z.string().trim().min(1).max(200).optional().describe('What the person sees it as'),
+        note: z.string().trim().max(2000).optional().describe('What to look at, what changed, what you want to know. In the language of the person'),
+      }),
+      annotations: { idempotentHint: true },
+    },
+    ({ project, node, output, title, note }) =>
+      answer(async () => {
+        await learn();
+        return (await requestReview(await projectRow(project), { nodeId: node, output, title, note })).map(reviewed);
+      }),
+  );
+
+  server.registerTool(
+    'list_reviews',
+    {
+      description: 'What is on the page "На оценку" with the verdicts: "pending" waits, "approved" or "rejected" was judged, maybe with a comment. The url downloads the file and lives 12 hours',
+      inputSchema: z.object({
+        project: projectId.optional(),
+        superProject: superProjectId.optional(),
+        status: z.enum(['pending', 'approved', 'rejected']).optional(),
+      }),
+      annotations: READ,
+    },
+    ({ project, superProject, status }) =>
+      answer(async () =>
+        (await listReviews({
+          ...(project ? { projectId: project } : {}),
+          ...(superProject ? { superProjectId: superProject } : {}),
+          ...(status ? { status } : {}),
+        })).map(reviewed)),
+  );
+
+  server.registerTool(
+    'withdraw_review',
+    { description: 'Takes off the page a material you put there that still waits, for example one that a newer render replaced', inputSchema: z.object({ review: z.uuid() }) },
+    ({ review }) =>
+      answer(async () => {
+        await deleteReview(review, true);
+        return { withdrawn: review };
       }),
   );
 

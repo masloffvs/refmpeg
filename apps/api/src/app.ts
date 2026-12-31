@@ -5,7 +5,7 @@ import {
 import { isMediaArtifact, NodeError } from '@remppeg/node-sdk';
 import { callableOf } from '@remppeg/nodes';
 import {
-  activateLicenseSchema, addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, moveProjectSchema, superProjectSchema,
+  activateLicenseSchema, addKeySchema, addModelSchema, createAssetSchema, createKeyAccountSchema, createProjectSchema, decideReviewSchema, moveProjectSchema, projectRoleSchema, superProjectSchema,
   renameKeyAccountSchema, renameProjectSchema, createProjectUploadSchema, saveGraphSchema, searchCatalogSchema, setProxySchema, startRunSchema, type ProjectDTO, type ProjectSummaryDTO, type SuperProjectDTO, type SystemDTO, type UpdateDTO,
 } from '@remppeg/protocol';
 import { and, desc, eq, sql } from 'drizzle-orm';
@@ -16,9 +16,11 @@ import { callProject, callStatus, doorsOf, MAX_WAIT } from './call.ts';
 import { library } from './library-routes.ts';
 import { mcp } from './mcp/http.ts';
 import { graphStates, startRun } from './planner.ts';
+import { activeRenders } from './renders.ts';
+import { decideReview, deleteReview, listReviews } from './reviews.ts';
 import {
   assetPrefix, completeUpload, createProject, createSuperProject, deleteProject, deleteSuperProject, listSuperProjects,
-  moveProjects, Refusal, renameSuperProject, reserveUpload, writeGraph,
+  moveProjects, Refusal, renameSuperProject, reserveUpload, setProjectRole, writeGraph,
 } from './store.ts';
 import { signAsset, signJob, signStates } from './urls.ts';
 
@@ -47,6 +49,7 @@ const toProjectDTO = (row: ProjectRow): ProjectDTO => ({
   id: row.id,
   name: row.name,
   superProjectId: row.superProjectId,
+  role: row.role,
   graph: row.graphJson,
   viewport: row.viewport,
   updatedAt: row.updatedAt.toISOString(),
@@ -102,6 +105,7 @@ app.get('/projects', async (c) => {
       id: projects.id,
       name: projects.name,
       superProjectId: projects.superProjectId,
+      role: projects.role,
       updatedAt: projects.updatedAt,
       nodeCount: sql<number>`jsonb_array_length(${projects.graphJson} -> 'nodes')`.mapWith(Number),
       // The freshest rendered picture, or the first uploaded one for a brand new project.
@@ -155,6 +159,30 @@ app.put('/projects/:id/super', async (c) => {
   const { id } = await getProject(c);
   const { superProjectId } = await body(c, moveProjectSchema);
   await moveProjects([id], superProjectId);
+  return c.body(null, 204);
+});
+
+app.put('/projects/:id/role', async (c) => {
+  const id = uuidParam(c, 'Проект');
+  const { role } = await body(c, projectRoleSchema);
+  await setProjectRole(id, role);
+  return c.body(null, 204);
+});
+
+app.get('/renders', async (c) => c.json(await activeRenders()));
+
+/* ── What agents hand over to be judged ──────────────────────────────────── */
+
+app.get('/reviews', async (c) => c.json(await listReviews()));
+
+app.patch('/reviews/:id', async (c) => {
+  const id = uuidParam(c, 'Материал');
+  const { status, comment } = await body(c, decideReviewSchema);
+  return c.json(await decideReview(id, status, comment));
+});
+
+app.delete('/reviews/:id', async (c) => {
+  await deleteReview(uuidParam(c, 'Материал'));
   return c.body(null, 204);
 });
 

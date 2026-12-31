@@ -7,6 +7,7 @@ import { Workspace } from './home/Workspace.tsx';
 import { KeysPage } from './keys/KeysPage.tsx';
 import { usePath } from './lib/router.ts';
 import { LicensePage } from './license/LicensePage.tsx';
+import { ReviewPage } from './review/ReviewPage.tsx';
 import { Snackbar } from './ui/overlays.tsx';
 import { UpdateBanner } from './ui/UpdateBanner.tsx';
 
@@ -14,13 +15,15 @@ export function App() {
   const path = usePath();
   const projectId = /^\/p\/([0-9a-f-]{36})$/.exec(path)?.[1];
   const superId = /^\/s\/([0-9a-f-]{36})$/.exec(path)?.[1];
+  const review = /^\/review(?:\/([0-9a-f-]{36}))?$/.exec(path);
   return (
     <>
       {projectId ? (
         <EditorPage key={projectId} projectId={projectId} />
       ) : (
         <Workspace>
-          {path === '/files' ? <FilesPage /> : path === '/disks' ? <DisksPage />
+          {review ? <ReviewPage superId={review[1]} />
+            : path === '/files' ? <FilesPage /> : path === '/disks' ? <DisksPage />
             : path === '/keys' ? <KeysPage /> : path === '/license' ? <LicensePage />
             : path === '/about' ? <AboutPage /> : <HomePage key={superId ?? path} favorites={path === '/favorites'} superId={superId} />}
         </Workspace>

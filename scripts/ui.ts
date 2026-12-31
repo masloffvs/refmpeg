@@ -2,6 +2,7 @@
  * Walks through the editor in a real browser: new project → upload → link → render → reload →
  * delete. Uses the installed Chrome (or BROWSER=msedge) and leaves a screenshot in ui.png.
  */
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { chromium, type Locator, type Page } from 'playwright-core';
 import { fixture, mark } from './fixture.ts';
 import { startMock } from './models/mock.ts';
@@ -143,6 +144,38 @@ try {
     await page.locator('.react-flow__edge').waitFor({ state: 'attached' });
     await page.waitForFunction(() => [...document.images].every((image) => image.complete && image.naturalWidth > 0));
   });
+  await step('a result handed over by an agent is judged on its page', async () => {
+    const editor = page.url();
+    const client = new Client({ name: 'ui', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL('/api/mcp', WEB)));
+    const id = editor.split('/p/')[1]!;
+    const graph = ((await (await fetch(`${WEB}/api/projects/${id}`)).json()) as { graph: { nodes: { id: string; type: string }[] } }).graph;
+    const title = `review ${NAME.slice(3)}`;
+    const sent = await client.callTool({
+      name: 'request_review',
+      arguments: { project: id, node: graph.nodes.find((one) => one.type === 'video.color-grade')!.id, title, note: 'Проверь цвет' },
+    });
+    await client.close();
+    if (sent.isError) throw new Error(JSON.stringify(sent.content));
+
+    await page.goto(`${WEB}/review`);
+    const card = page.getByRole('listitem', { name: title });
+    await card.getByText('Проверь цвет').waitFor();
+    await card.locator('video').waitFor();
+    await page.getByRole('link', { name: /^На оценку: \d+$/ }).waitFor();
+    await card.getByRole('textbox').fill('Годится');
+    await page.screenshot({ path: 'ui-review.png' });
+    await card.getByRole('button', { name: 'Принять' }).click();
+    await card.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: /^Принятые/ }).click();
+    await card.getByText('Годится').waitFor();
+    await card.getByRole('button', { name: `Убрать «${title}»` }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Убрать', exact: true }).click();
+    await card.waitFor({ state: 'detached' });
+    await page.goto(editor);
+    await node('Color Grade').getByText('Готово').waitFor();
+    await node('Color Grade').locator('img').waitFor();
+  });
   await step('a sequence grows a new input for every clip dropped on it', async () => {
     await extend(page, 'Video', 'Video Sequence', 180);
     const sequence = node('Video Sequence');
@@ -273,6 +306,11 @@ try {
     await tile.click();
     await page.waitForURL('**/s/*');
     const home = page.url();
+    await page.getByRole('heading', { name: 'Сейчас ничего не рендерится' }).waitFor();
+    await card.hover();
+    await card.getByRole('button', { name: `Роль проекта «${NAME}»` }).click();
+    await page.getByRole('menuitem', { name: 'Точка входа' }).click();
+    await page.getByRole('heading', { name: 'Точки входа' }).waitFor();
     // A project opened from here leads back here.
     await card.getByRole('link').click();
     await page.getByRole('button', { name: 'К проектам' }).click();
