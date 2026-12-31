@@ -41,6 +41,7 @@
   --color-port-image: #f5bd6f;
   --color-port-number: #d3bbff;
   --color-port-string: #ffb1c5;
+  --color-port-character: #6fdcd0;
 
   --font-sans: 'Roboto Flex Variable', system-ui, sans-serif;
   --font-mono: 'Roboto Mono Variable', ui-monospace, monospace;

@@ -1,7 +1,7 @@
-import type { Graph } from '@remppeg/node-sdk';
+import type { CharacterView, Graph } from '@remppeg/node-sdk';
 import type { Callable, ModelManifest, StoredManifest } from '@remppeg/nodes';
 import type {
-  AssetDTO, CatalogModelDTO, CleanupResultDTO, CleanupSettingsDTO, MediaItemDTO, StorageDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectRole, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RenderDTO, ReviewDTO, ReviewStatus, RunResultDTO, SuperProjectDTO,
+  AssetDTO, CatalogModelDTO, CharacterDTO, CleanupResultDTO, CleanupSettingsDTO, MediaItemDTO, StorageDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectRole, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RenderDTO, ReviewDTO, ReviewStatus, RunResultDTO, SuperProjectDTO,
   SystemDTO, UpdateDTO, Viewport,
 } from '@remppeg/protocol';
 
@@ -63,6 +63,18 @@ export const api = {
     request<{ asset: AssetDTO; uploadUrl: string }>('POST', `/projects/${id}/assets`, { name, size }),
   completeAsset: (id: string) => request<AssetDTO>('POST', `/assets/${id}/complete`),
   deleteAsset: (id: string) => request<void>('DELETE', `/assets/${id}`),
+
+  characters: () => request<CharacterDTO[]>('GET', '/characters'),
+  character: (id: string) => request<CharacterDTO>('GET', `/characters/${id}`),
+  createCharacter: (name: string) => request<CharacterDTO>('POST', '/characters', { name }),
+  updateCharacter: (id: string, changes: { name?: string; description?: string }) =>
+    request<CharacterDTO>('PATCH', `/characters/${id}`, changes),
+  deleteCharacter: (id: string) => request<void>('DELETE', `/characters/${id}`),
+  createPhoto: (characterId: string, name: string, size: number, view: CharacterView) =>
+    request<{ id: string; uploadUrl: string }>('POST', `/characters/${characterId}/photos`, { name, size, view }),
+  completePhoto: (id: string) => request<CharacterDTO>('POST', `/character-photos/${id}/complete`, {}),
+  movePhoto: (id: string, view: CharacterView) => request<CharacterDTO>('PATCH', `/character-photos/${id}`, { view }),
+  deletePhoto: (id: string) => request<CharacterDTO>('DELETE', `/character-photos/${id}`),
 
   media: () => request<MediaItemDTO[]>('GET', '/media'),
   deleteMedia: (ids: string[]) => request<CleanupResultDTO>('POST', '/media/delete', { ids }),

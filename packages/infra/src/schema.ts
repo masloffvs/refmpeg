@@ -1,4 +1,4 @@
-import type { Artifact, Graph, MediaArtifact, MediaKind } from '@remppeg/node-sdk';
+import type { Artifact, CharacterView, Graph, MediaArtifact, MediaKind } from '@remppeg/node-sdk';
 import type { StoredManifest } from '@remppeg/nodes';
 import type { AssetStatus, JobStatus, ProjectRole, ProviderId, ReviewStatus, RunStatus, Viewport } from '@remppeg/protocol';
 import { relations, sql } from 'drizzle-orm';
@@ -136,6 +136,37 @@ export const reviews = pgTable(
   (t) => [index('reviews_project_idx').on(t.projectId)],
 );
 
+/** Made in the character editor and used by any project: they belong to none. */
+export const characters = pgTable('characters', {
+  id: id(),
+  name: text('name').notNull(),
+  /** What they look like and who they are, in words. A model is told this along with the photos. */
+  description: text('description').notNull().default(''),
+  createdAt: createdAt(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const characterPhotos = pgTable(
+  'character_photos',
+  {
+    id: id(),
+    characterId: uuid('character_id')
+      .notNull()
+      .references(() => characters.id, { onDelete: 'cascade' }),
+    view: text('view').$type<CharacterView>().notNull().default('other'),
+    name: text('name').notNull(),
+    status: text('status').$type<AssetStatus>().notNull().default('uploading'),
+    /** The upload, and after it is prepared the picture that is really used. */
+    s3Key: text('s3_key').notNull(),
+    size: bigint('size', { mode: 'number' }).notNull(),
+    /** Its keys lie under `characters/<character>/`: the cache and its cleanup do not reach them. */
+    artifact: jsonb('artifact').$type<MediaArtifact>(),
+    errorMessage: text('error_message'),
+    createdAt: createdAt(),
+  },
+  (t) => [index('character_photos_character_idx').on(t.characterId)],
+);
+
 export const nodeCache = pgTable('node_cache', {
   inputHash: text('input_hash').primaryKey(),
   nodeType: text('node_type').notNull(),
@@ -197,6 +228,8 @@ export const apiKeyRelations = relations(apiKeys, ({ one }) => ({
   account: one(keyAccounts, { fields: [apiKeys.accountId], references: [keyAccounts.id] }),
 }));
 
+export type CharacterRow = typeof characters.$inferSelect;
+export type CharacterPhotoRow = typeof characterPhotos.$inferSelect;
 export type KeyAccountRow = typeof keyAccounts.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type JobRow = typeof jobs.$inferSelect;

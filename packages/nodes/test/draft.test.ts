@@ -93,7 +93,8 @@ describe('draft render', () => {
     expect(paid.length).toBeGreaterThan(3);
     for (const definition of paid) {
       const inputs = Object.fromEntries(Object.entries(definition.inputs).map(([name, port]) => [
-        name, port.kind === 'string' ? 'text' : port.kind === 'number' ? 1 : file(port.kind),
+        name, port.kind === 'string' ? 'text' : port.kind === 'number' ? 1
+          : port.kind === 'character' ? { kind: 'character', photos: [{ view: 'face', file: file('image') }] } : file(port.kind),
       ]));
       const { outputs } = await standIn(definition.id, inputs, { text: 'hi', prompt: 'hi' });
       const owed = Object.entries(definition.outputs).filter(([, port]) => !port.optional).map(([name]) => name);

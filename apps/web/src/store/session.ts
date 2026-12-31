@@ -29,18 +29,19 @@ const serialize = (s: Session) =>
   JSON.stringify({ graph: toGraph(useEditor.getState()), viewport: s.viewport });
 
 export async function openSession(projectId: string): Promise<{ project: ProjectDTO; close(): void }> {
-  const [project, assets, states, models, accounts, callables] = await Promise.all([
+  const [project, assets, states, models, accounts, callables, characters] = await Promise.all([
     api.project(projectId),
     api.assets(projectId),
     api.state(projectId),
     api.models(),
     api.keyAccounts(),
     api.callables(),
+    api.characters(),
   ]);
   // Before the graph: a node whose type is unknown would be dropped from it.
   learnModels(models);
   learnCallables(callables, projectId, project.graph.nodes.map((node) => node.type));
-  useEditor.setState({ accounts });
+  useEditor.setState({ accounts, characters });
   const current: Session = {
     projectId,
     viewport: project.viewport,
@@ -67,6 +68,15 @@ export async function openSession(projectId: string): Promise<{ project: Project
     event.preventDefault();
   };
   window.addEventListener('beforeunload', beforeUnload);
+  // A character may have been edited in another tab of the browser meanwhile.
+  const onFocus = () => {
+    void api.characters().then((characters) => {
+      if (current.closed || JSON.stringify(characters) === JSON.stringify(useEditor.getState().characters)) return;
+      useEditor.setState({ characters });
+      void refresh(current);
+    }, () => {});
+  };
+  window.addEventListener('focus', onFocus);
 
   return {
     project,
@@ -76,6 +86,7 @@ export async function openSession(projectId: string): Promise<{ project: Project
       unsubscribe();
       disconnect();
       window.removeEventListener('beforeunload', beforeUnload);
+      window.removeEventListener('focus', onFocus);
       if (session === current) session = null;
     },
   };

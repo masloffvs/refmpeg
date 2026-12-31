@@ -36,6 +36,7 @@ import * as spatial from './audio/spatial.ts';
 import * as sfx from './sfx/index.ts';
 import * as audio from './audio/index.ts';
 import { VoiceMusicNode } from './audio/voice-music.ts';
+import { CharacterNode, CharacterSceneNode } from './character/index.ts';
 import * as color from './color/index.ts';
 import { ColorSourceNode } from './source/color.ts';
 import * as composite from './composite/index.ts';
@@ -108,6 +109,8 @@ export const registry = createRegistry([
   keying.LumaMatteNode,
   keying.MaskCompositeNode,
   NanoBananaNode,
+  CharacterNode,
+  CharacterSceneNode,
   FishSpeechNode,
   FishTranscribeNode,
   TranslateNode,

@@ -1,5 +1,6 @@
 export * from './assets.ts';
 export * from './catalog.ts';
+export * from './characters.ts';
 export * from './db.ts';
 export * from './env.ts';
 export * from './invocation.ts';

@@ -10,7 +10,7 @@ import { readPack, writePack } from '../packages/infra/src/sound-pack.ts';
 import { graphRevision, targetPorts, type Graph } from '../packages/node-sdk/src/index.ts';
 import { CLIPS, defineModel, formatGraph, recipeSchema, registry, SOUNDS, type ModelManifest } from '../packages/nodes/src/index.ts';
 import type {
-  AssetDTO, CatalogModelDTO, CleanupResultDTO, JobDTO, MediaItemDTO, StorageDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, ReviewDTO, RunResultDTO,
+  AssetDTO, CatalogModelDTO, CharacterDTO, CleanupResultDTO, JobDTO, MediaItemDTO, StorageDTO, KeyAccountDTO, LicenseDTO, NodeStates, OutputsDTO, ProjectDTO, ProjectEvent, ProjectSummaryDTO, ProjectUploadDTO, ReviewDTO, RunResultDTO,
   SystemDTO,
 } from '../packages/protocol/src/index.ts';
 import { fixture, mark } from './fixture.ts';
@@ -444,6 +444,104 @@ const VIRAL = registry.all.filter((d) => ['reels.chat', 'reels.format', 'reels.r
 /** Those that run a model of their own have a scenario too: they are slow and need a person to look at. */
 const MODELS_AND_REELS = registry.all.filter((d) => ['vision', 'reels'].includes(d.meta.category)
   || ['ai.transcribe-local', 'audio.voice-music'].includes(d.id)).filter((d) => !EDITING.includes(d) && !VIRAL.includes(d));
+
+/** Characters have a scenario of their own: their photos are uploaded and prepared first. */
+const CHARACTERS = registry.all.filter((d) => d.meta.category === 'character');
+
+/** The same JPEG, saying in its EXIF that it has to be turned: what a phone writes. */
+async function turned(source: File, orientation: number): Promise<File> {
+  const bytes = new Uint8Array(await source.arrayBuffer());
+  const exif = [
+    0xff, 0xe1, 0, 34, ...strToU8('Exif'), 0, 0, // the segment
+    0x4d, 0x4d, 0, 42, 0, 0, 0, 8, // TIFF, big endian, the directory follows
+    0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, // one entry: the orientation
+    0, 0, 0, 0, // no other directory
+  ];
+  return new File([new Uint8Array([...bytes.slice(0, 2), ...exif, ...bytes.slice(2)])], source.name);
+}
+
+/** An actor made in the character editor and drawn in scenes by projects. */
+async function characters(p: Project, mock: Mock | null, place: File) {
+  const run = crypto.randomUUID().slice(0, 8);
+  const { id } = await http<CharacterDTO>('POST', '/characters', { name: `e2e actor ${run}` }, 201);
+  let account: string | undefined;
+  const get = () => http<CharacterDTO>('GET', `/characters/${id}`);
+  const add = async (view: string, source: File) => {
+    const photo = await http<{ id: string; uploadUrl: string }>('POST', `/characters/${id}/photos`, { name: source.name, size: source.size, view }, 201);
+    const put = await fetch(file(photo.uploadUrl), { method: 'PUT', body: source });
+    if (!put.ok) throw new Error(`Upload failed: ${put.status} ${await put.text()}`);
+    await http('POST', `/character-photos/${photo.id}/complete`, {});
+    return photo.id;
+  };
+  const prepared = async () => {
+    for (const deadline = Date.now() + TIMEOUT; Date.now() < deadline; await Bun.sleep(300)) {
+      const character = await get();
+      if (character.photos.every((photo) => ['ready', 'error'].includes(photo.status))) return character;
+    }
+    throw new Error('the photos were not prepared');
+  };
+  try {
+    await http('PATCH', `/characters/${id}`, { description: `red hair, ${run}` });
+    const [face, big, clear] = await Promise.all([
+      fixture('face.jpg', `-f lavfi -i "testsrc2=s=600x400,${mark}" -frames:v 1`),
+      fixture('big.png', `-f lavfi -i "testsrc=s=3000x1500,${mark}" -frames:v 1`),
+      fixture('clear.png', `-f lavfi -i "color=c=black@0.0:s=120x80,format=rgba,${mark}" -frames:v 1`),
+    ]);
+    const ids = {
+      face: await add('face', await turned(face, 6)),
+      full: await add('full', big),
+      other: await add('other', clear),
+      broken: await add('back', new File(['not a picture'], 'broken.jpg')),
+    };
+    const made = await prepared();
+    const photo = (name: keyof typeof ids) => made.photos.find((one) => one.id === ids[name]);
+    const picture = (name: keyof typeof ids) => {
+      const artifact = photo(name)?.artifact;
+      return artifact && 'info' in artifact ? artifact : undefined;
+    };
+    check('character: a photo of a phone is turned upright', picture('face')?.info.width === 400 && picture('face')?.info.height === 600, photo('face'));
+    check('character: a large photo is made smaller and becomes a JPEG', picture('full')?.info.width === 2048 && picture('full')?.info.height === 1024 && picture('full')?.mimeType === 'image/jpeg', photo('full'));
+    check('character: what is transparent becomes white', !!picture('other') && looks(await pixel(picture('other')!.url!, 60, 40), [255, 255, 255]), photo('other'));
+    check('character: a file that is no picture says so', photo('broken')?.status === 'error' && !!photo('broken')?.error, photo('broken'));
+    await http('DELETE', `/character-photos/${ids.broken}`);
+    await http('DELETE', `/character-photos/${ids.other}`);
+
+    if (mock) {
+      account = (await http<KeyAccountDTO>('POST', '/keystore', { provider: 'gemini', name: `e2e character ${run}` }, 201)).id;
+      await http('POST', `/keystore/${account}/keys`, { key: `gem-only-${crypto.randomUUID()}` }, 201);
+    }
+    const background = await p.upload(place);
+    const scene = (prompt: string) => ({ ...registry.get('character.scene')!.defaults, account: account ?? null, prompt });
+    await p.save(build(
+      ['actor', 'character.actor', { character: id }],
+      ['place', 'source.image', { asset: background.id }],
+      ['plain', 'character.scene', scene(`cafe ${run}`), { 'in:character': 'actor.character' }],
+      ['placed', 'character.scene', scene(`room ${run}`), { 'in:character': 'actor.character', 'in:background': 'place.image' }],
+    ));
+    // Without a provider to ask, the draft render shows that the graph holds together.
+    const done = await p.run([], false, !mock);
+    const failed = done.jobs.filter((job) => job.status === 'error').map((job) => [job.nodeId, job.error]);
+    check('character: both scenes are drawn', done.status === 'completed' && done.state.plain?.outputs?.image?.kind === 'image' && done.state.placed?.outputs?.image?.kind === 'image', [done.issues, failed]);
+    if (!mock) return;
+
+    const sent = (text: string) => mock.events.find((e) => e.event === 'submit' && e.provider === 'gemini' && e.input?.[0]?.text?.includes(text));
+    const plain = sent(`cafe ${run}`);
+    check('character: the model gets the photos and the words', plain?.input.length === 3 && plain.input[1].mime === 'image/jpeg' && plain.input[0].text.includes(`red hair, ${run}`) && plain.format?.aspect_ratio === '9:16', plain);
+    const placed = sent(`room ${run}`);
+    check('character: the background goes last and gives the shape', placed?.input.length === 4 && placed.input[0].text.includes('Image 3 is the background') && placed.format?.aspect_ratio === '16:9', placed);
+
+    await http('PATCH', `/characters/${id}`, { name: `e2e renamed ${run}` });
+    check('character: a new name renders nothing again', !!(await p.state()).plain?.outputs);
+    await http('PATCH', `/characters/${id}`, { description: `black hair, ${run}` });
+    check('character: new looks do', !(await p.state()).plain?.outputs);
+    await http('DELETE', `/characters/${id}`, undefined, 204);
+    const gone = await p.start(['plain']);
+    check('character: a deleted one is named as the reason', gone.runId === null && gone.issues.some((issue) => issue.message.includes('Персонаж удалён')), gone.issues);
+  } finally {
+    await fetch(`${WEB}/api/characters/${id}`, { method: 'DELETE' });
+    if (account) await http('DELETE', `/keystore/${account}`);
+  }
+}
 
 /** A photo of a person that comes with a library the ML service installs: nothing is downloaded for the test. */
 async function portrait(): Promise<Uint8Array> {
@@ -1044,7 +1142,8 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   const covered = new Set(graph.nodes.map((node) => node.type));
   // Those that cost money have a scenario of their own.
   const local = registry.all.filter((definition) => definition.runtime !== 'remote' && definition.meta.category !== 'project'
-    && !MODELS_AND_REELS.includes(definition) && !WORDING.includes(definition) && !EDITING.includes(definition) && !VIRAL.includes(definition));
+    && !MODELS_AND_REELS.includes(definition) && !WORDING.includes(definition) && !EDITING.includes(definition) && !VIRAL.includes(definition)
+    && !CHARACTERS.includes(definition));
   check('nodes: every registered node is exercised', local.every((d) => covered.has(d.id)), local.filter((d) => !covered.has(d.id)).map((d) => d.id));
   await p.save(graph);
   const { status, jobs, state } = await p.run();
@@ -1959,6 +2058,7 @@ await Promise.all([
   scenario('text', (p) => wording(p)),
   scenario('calls', (p) => calls(p, clip!, tone!)),
   scenario('mcp', (p) => agent(p, clip!)),
+  scenario('character', (p) => characters(p, mock, picture!)),
   ...(mock ? [
     scenario('models', (p) => models(p, mock, picture!, tone!)), scenario('split', (p) => splitting(p, mock)),
     scenario('draft', (p) => drafts(p, mock, picture!, tone!)),

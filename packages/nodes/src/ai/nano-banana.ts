@@ -1,13 +1,13 @@
 import { defineNode, inList, NodeError, Param, Port, type MediaFile } from '@remppeg/node-sdk';
 
-const RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '21:9', '4:1', '1:4', '8:1', '1:8'] as const;
-const MODELS = {
+export const GEMINI_RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '5:4', '4:5', '21:9', '4:1', '1:4', '8:1', '1:8'] as const;
+export const GEMINI_IMAGE_MODELS = {
   'gemini-nano-banana-3': { label: 'Nano Banana 3', sizes: ['1K', '2K', '4K', '8K'], ratios: 14 },
   'gemini-nano-banana-2.1': { label: 'Nano Banana 2.1', sizes: ['1K', '2K', '4K'], ratios: 14 },
   'gemini-3-pro-image': { label: 'Nano Banana Pro', sizes: ['1K', '2K', '4K'], ratios: 10 },
   'gemini-3.1-flash-lite-image': { label: 'Nano Banana 2 Lite', sizes: ['1K'], ratios: 14 },
 } as const;
-type ModelId = keyof typeof MODELS;
+type ModelId = keyof typeof GEMINI_IMAGE_MODELS;
 
 /** Straight from Google, on a Gemini key. The same models also live on fal and Replicate. */
 export const NanoBananaNode = defineNode({
@@ -30,12 +30,12 @@ export const NanoBananaNode = defineNode({
     model: Param.select({
       label: 'Model',
       default: 'gemini-nano-banana-3',
-      options: (Object.keys(MODELS) as ModelId[]).map((value) => ({ value, label: MODELS[value].label })),
+      options: (Object.keys(GEMINI_IMAGE_MODELS) as ModelId[]).map((value) => ({ value, label: GEMINI_IMAGE_MODELS[value].label })),
     }),
     aspectRatio: Param.select({
       label: 'Aspect ratio',
       default: 'auto',
-      options: [{ value: 'auto', label: 'Авто' }, ...RATIOS.map((value) => ({ value, label: value }))],
+      options: [{ value: 'auto', label: 'Авто' }, ...GEMINI_RATIOS.map((value) => ({ value, label: value }))],
     }),
     size: Param.select({
       label: 'Size',
@@ -53,10 +53,10 @@ export const NanoBananaNode = defineNode({
     }),
   },
   validate({ prompt, model, aspectRatio, size, background }) {
-    const { label, sizes, ratios } = MODELS[model];
+    const { label, sizes, ratios } = GEMINI_IMAGE_MODELS[model];
     if (prompt.trim() === '') return 'Заполните «Prompt»';
     if (!(sizes as readonly string[]).includes(size)) return `${label} не умеет ${size}`;
-    if (aspectRatio !== 'auto' && RATIOS.indexOf(aspectRatio) >= ratios) return `${label} не умеет ${aspectRatio}`;
+    if (aspectRatio !== 'auto' && GEMINI_RATIOS.indexOf(aspectRatio) >= ratios) return `${label} не умеет ${aspectRatio}`;
     if (background !== 'auto' && model !== 'gemini-nano-banana-3') return 'Фон выбирает только Nano Banana 3';
     return null;
   },

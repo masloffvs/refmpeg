@@ -1,10 +1,12 @@
 import { z } from 'zod';
-import { portKindSchema, type MediaFile, type MediaKind, type ScalarKind } from './media.ts';
+import {
+  FIELD_KINDS, type CharacterValue, type MediaFile, type MediaKind, type ScalarKind,
+} from './media.ts';
 
 /** A port that the user names: what a project takes or gives back. */
 export const fieldSchema = z.object({
   name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,31}$/, 'Имя поля: латиница, цифры и _, начинается не с цифры'),
-  kind: portKindSchema,
+  kind: z.enum(FIELD_KINDS),
 });
 export type Field = z.infer<typeof fieldSchema>;
 export const MAX_FIELDS = 12;
@@ -19,6 +21,8 @@ export interface SelectOption<V extends string = string> {
   readonly label: string;
   /** More words a long list is searched by. */
   readonly search?: string;
+  /** Offered only while the parameter named by `filterBy` has this value. */
+  readonly when?: string;
 }
 
 /** Serializable description of the control the inspector renders. */
@@ -34,11 +38,13 @@ export type ParamControl =
       nullable?: boolean;
     }
   | { type: 'boolean' }
-  | { type: 'select'; options: readonly SelectOption[] }
+  | { type: 'select'; options: readonly SelectOption[]; filterBy?: string }
   | { type: 'text'; multiline: boolean; placeholder: string | undefined }
   | { type: 'color'; sampleFrom?: string }
   | { type: 'timecode'; min: number; max: number | undefined }
   | { type: 'asset'; accept: MediaKind }
+  /** A character from the character editor, shared by all projects. */
+  | { type: 'character' }
   | { type: 'fields' }
   /** Points around a listener; `sources` names the inputs they belong to, in order. */
   | { type: 'scene'; sources: readonly string[] }
@@ -141,7 +147,7 @@ export const Param = {
   },
 
   select<const V extends string>(
-    o: BaseOptions<NoInfer<V>> & { options: readonly SelectOption<V>[] },
+    o: BaseOptions<NoInfer<V>> & { options: readonly SelectOption<V>[]; filterBy?: string },
   ): ParamDef<V> {
     const values = o.options.map((option) => option.value);
     return {
@@ -150,7 +156,7 @@ export const Param = {
       description: o.description,
       default: o.default,
       connectable: null,
-      control: { type: 'select', options: o.options },
+      control: { type: 'select', options: o.options, ...(o.filterBy ? { filterBy: o.filterBy } : {}) },
     };
   },
 
@@ -253,6 +259,18 @@ export const Param = {
       default: [],
       connectable: null,
       control: { type: 'fields' },
+    };
+  },
+
+  /** A character: an id in the graph, their description and photos at run time. */
+  character(o: { label: string; description?: string }): ParamDef<string | null, CharacterValue> {
+    return {
+      schema: z.uuid().nullable(),
+      label: o.label,
+      description: o.description,
+      default: null,
+      connectable: null,
+      control: { type: 'character' },
     };
   },
 

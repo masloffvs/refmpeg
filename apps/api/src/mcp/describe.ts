@@ -28,6 +28,7 @@ function describeParam(name: string, param: ParamDef) {
         }
       : {}),
     ...(control.type === 'asset' ? { accept: control.accept, value: 'id of a file from list_files' } : {}),
+    ...(control.type === 'character' ? { value: 'character id from list_characters' } : {}),
     ...(control.type === 'account'
       ? { provider: control.provider, optional: control.optional ?? false, value: 'account id from list_accounts' }
       : {}),
@@ -84,7 +85,9 @@ export function describeGraph(graph: Graph, states: NodeStates, origin: string) 
       const results = Object.fromEntries(
         Object.entries(state?.outputs ?? {}).map(([name, artifact]) => [
           name,
-          'value' in artifact
+          artifact.kind === 'character'
+            ? { kind: artifact.kind, id: artifact.characterId, name: artifact.name }
+            : 'value' in artifact
             ? artifact.value
             : { kind: artifact.kind, ...(artifact.url ? { url: `${origin}${artifact.url}` } : {}), ...('info' in artifact ? { info: artifact.info } : {}) },
         ]),

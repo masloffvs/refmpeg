@@ -17,6 +17,7 @@ export const NODE_CATEGORIES = {
   remotion: { label: 'Remotion', icon: 'material-symbols:animation-rounded' },
   audio: { label: 'Звук', icon: 'material-symbols:graphic-eq-rounded' },
   text: { label: 'Текст', icon: 'material-symbols:text-fields-rounded' },
+  character: { label: 'Персонажи', icon: 'material-symbols:person-outline-rounded' },
   logic: { label: 'Логика', icon: 'material-symbols:alt-route-rounded' },
   adapter: { label: 'Адаптеры', icon: 'material-symbols:sync-alt-rounded' },
   value: { label: 'Значения', icon: 'material-symbols:data-object-rounded' },

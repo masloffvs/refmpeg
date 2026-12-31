@@ -36,7 +36,7 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
   const media = files[0];
   // The one param of a neural network that is edited all the time.
   const prompt =
-    definition.meta.category === 'ai'
+    definition.meta.category === 'ai' || definition.meta.category === 'character'
       ? Object.entries(definition.params).find(([, { control }]) => control.type === 'text' && control.multiline)
       : undefined;
   // Placing sources by eye is the whole point of a scene, so it is on the card too.

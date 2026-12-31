@@ -155,7 +155,7 @@ export async function storageState(): Promise<StorageDTO> {
     const usage = { uploads: 0, renders: 0, other: 0 };
     for (const file of files) {
       if (file.disk !== disk) continue;
-      usage[file.key.startsWith('projects/') ? 'uploads' : /^(artifacts|reviews)\//.test(file.key) ? 'renders' : 'other'] += file.size;
+      usage[/^(projects|characters)\//.test(file.key) ? 'uploads' : /^(artifacts|reviews)\//.test(file.key) ? 'renders' : 'other'] += file.size;
     }
     return usage;
   };

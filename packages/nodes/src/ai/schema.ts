@@ -1,4 +1,4 @@
-import type { MediaKind, PortKind } from '@remppeg/node-sdk';
+import type { FieldKind, MediaKind } from '@remppeg/node-sdk';
 import { modelType, type CatalogProvider, type ModelField, type ModelManifest, type ModelOutput } from './manifest.ts';
 
 /** The part of JSON Schema that fal and Replicate use. */
@@ -276,7 +276,7 @@ const ANSWER = /^(output|text|transcription|results?|caption|answer)$/;
 const isFile = (schema: Schema) => schema.type === 'object' && schema.properties?.url !== undefined;
 
 /** The provider rarely says what a file is, so everything that hints at it is asked, best first. */
-function outputKind(source: ModelSource, path: string[], schema: Schema, example: unknown, fields: ModelField[]): PortKind {
+function outputKind(source: ModelSource, path: string[], schema: Schema, example: unknown, fields: ModelField[]): FieldKind {
   const samples = urls([example, schema.examples]);
   for (const sample of samples) {
     const kind = byExtension(sample);

@@ -1,6 +1,7 @@
 import {
   isMediaArtifact, NodeError,
-  type AnyNodeDefinition, type Artifact, type MediaArtifact, type MediaFile, type ProcessingContext,
+  type AnyNodeDefinition, type Artifact, type CharacterArtifact, type CharacterValue, type MediaArtifact, type MediaFile,
+  type ProcessingContext,
 } from '@remppeg/node-sdk';
 import { computeInputHash, scalarHash } from '@remppeg/node-sdk/hash';
 import { standInFor } from '@remppeg/nodes';
@@ -15,6 +16,8 @@ export interface Invocation {
   inputs: Record<string, Artifact>;
   /** By param name, for `Param.asset`. */
   assets: Record<string, MediaArtifact>;
+  /** By param name, for `Param.character`. */
+  characters: Record<string, CharacterArtifact>;
   /** What `inputHash` is made of. */
   hashParts: Parameters<typeof computeInputHash>[0];
   /** A stand-in for a node that pays: no provider is asked. */
@@ -27,14 +30,14 @@ export function createInvocation(
   storedParams: Readonly<Record<string, unknown>>,
   bound: Readonly<Record<string, Artifact>>,
   findAsset: (id: string) => MediaArtifact | undefined,
-  { draft = false }: { draft?: boolean } = {},
+  { draft = false, findCharacter }: { draft?: boolean; findCharacter?: (id: string) => CharacterArtifact | undefined } = {},
 ): Invocation {
   const raw: Record<string, unknown> = { ...storedParams };
   const inputs: Record<string, Artifact> = {};
   for (const [handle, artifact] of Object.entries(bound)) {
     const [scope, name] = handle.split(':', 2) as [string, string];
     if (scope === 'in') inputs[name] = artifact;
-    else if (!isMediaArtifact(artifact)) raw[name] = artifact.value;
+    else if ('value' in artifact) raw[name] = artifact.value;
   }
 
   const parsed = definition.paramsSchema.safeParse(raw);
@@ -48,6 +51,7 @@ export function createInvocation(
   if (invalid) throw new NodeError(invalid);
 
   const assets: Record<string, MediaArtifact> = {};
+  const characters: Record<string, CharacterArtifact> = {};
   const hashedParams = { ...params };
   for (const [name, param] of Object.entries(definition.params)) {
     if (param.control.type === 'account') {
@@ -56,6 +60,16 @@ export function createInvocation(
       // without one, whether there is one at all does change the result.
       if (param.control.optional) hashedParams[name] = !!params[name];
       else delete hashedParams[name];
+    }
+    if (param.control.type === 'character') {
+      const character = findCharacter?.(String(params[name]));
+      if (!character) throw new NodeError('Персонаж удалён или ещё не выбран');
+      if (character.photos.length === 0) {
+        throw new NodeError(`У персонажа «${character.name}» нет ни одной готовой фотографии`);
+      }
+      characters[name] = character;
+      // Its photos and words, not its id: an edited character is drawn anew.
+      hashedParams[name] = character.hash;
     }
     if (param.control.type !== 'asset') continue;
     const asset = findAsset(String(params[name]));
@@ -74,7 +88,7 @@ export function createInvocation(
     params: hashedParams,
     inputs: Object.fromEntries(Object.entries(inputs).map(([name, a]) => [name, a.hash])),
   };
-  return { definition, params, inputs, assets, hashParts, inputHash: computeInputHash(hashParts) };
+  return { definition, params, inputs, assets, characters, hashParts, inputHash: computeInputHash(hashParts) };
 }
 
 /** Raise when the stand-ins of a draft render change: they are cached like any result. */
@@ -122,16 +136,24 @@ export async function execute(invocation: Invocation, host: ExecutionHost): Prom
     byPath.set(path, artifact);
     return { kind: artifact.kind, path, hash: artifact.hash, info: artifact.info };
   };
+  const byHash = new Map<string, CharacterArtifact>();
+  const toCharacter = (artifact: CharacterArtifact): CharacterValue => {
+    byHash.set(artifact.hash, artifact);
+    const { hash, name, description } = artifact;
+    const photos = artifact.photos.map(({ view, artifact: photo }) => ({ view, file: toFile(photo) as MediaFile<'image'> }));
+    return { kind: 'character', hash, name, description, photos };
+  };
   const inputs = definition.inputsSchema.parse(
     Object.fromEntries(
       Object.entries(invocation.inputs).map(([name, artifact]) => [
         name,
-        isMediaArtifact(artifact) ? toFile(artifact) : artifact.value,
+        artifact.kind === 'character' ? toCharacter(artifact) : isMediaArtifact(artifact) ? toFile(artifact) : artifact.value,
       ]),
     ),
   );
   const params = { ...invocation.params };
   for (const [name, asset] of Object.entries(invocation.assets)) params[name] = toFile(asset);
+  for (const [name, character] of Object.entries(invocation.characters)) params[name] = toCharacter(character);
 
   const ctx: ProcessingContext = invocation.draft
     ? { ...host.ctx, draft: true, callModel: forbidden('callModel') }
@@ -140,16 +162,19 @@ export async function execute(invocation: Invocation, host: ExecutionHost): Prom
     invocation.draft && !definition.draftsItself
       ? await standInFor(definition, { inputs, params, ctx })
       : await definition.processing({ inputs, params, ctx }),
-  ) as Record<string, string | number | undefined>;
+  ) as Record<string, string | number | CharacterValue | undefined>;
 
   const outputs: Outputs = {};
   for (const [name, port] of Object.entries(definition.outputs)) {
     const value = produced[name];
     if (value === undefined) continue;
-    if (port.kind === 'number') {
-      outputs[name] = { kind: 'number', hash: scalarHash(value), value: value as number };
+    if (port.kind === 'character') {
+      // Characters are only ever passed on as they came in.
+      outputs[name] = byHash.get((value as CharacterValue).hash)!;
+    } else if (port.kind === 'number') {
+      outputs[name] = { kind: 'number', hash: scalarHash(value as number), value: value as number };
     } else if (port.kind === 'string') {
-      outputs[name] = { kind: 'string', hash: scalarHash(value), value: value as string };
+      outputs[name] = { kind: 'string', hash: scalarHash(value as string), value: value as string };
     } else {
       // Returning an input's path forwards the file without copying or uploading it.
       outputs[name] = byPath.get(value as string) ?? (await host.store(value as string, port.kind));

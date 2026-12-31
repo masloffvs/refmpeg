@@ -1,4 +1,6 @@
-import { graphSchema, type Artifact, type GraphIssue, type MediaKind } from '@remppeg/node-sdk';
+import {
+  characterViewSchema, graphSchema, type Artifact, type CharacterView, type GraphIssue, type MediaKind,
+} from '@remppeg/node-sdk';
 import { z } from 'zod';
 
 /* ── Status ──────────────────────────────────────────────────────────────── */
@@ -72,6 +74,41 @@ export interface AssetDTO {
   size: number;
   createdAt: string;
 }
+
+/* ── Characters ──────────────────────────────────────────────────────────── */
+
+export interface CharacterPhotoDTO {
+  id: string;
+  view: CharacterView;
+  name: string;
+  status: AssetStatus;
+  error: string | null;
+  artifact: ArtifactDTO | null;
+}
+/** Belongs to no project: every project can use it. */
+export interface CharacterDTO {
+  id: string;
+  name: string;
+  description: string;
+  updatedAt: string;
+  photos: CharacterPhotoDTO[];
+}
+
+export const MAX_CHARACTER_PHOTOS = 30;
+export const MAX_PHOTO_BYTES = 50 * 1024 ** 2;
+const characterName = z.string().trim().min(1, 'Введите имя').max(80);
+export const createCharacterSchema = z.object({ name: characterName });
+export const updateCharacterSchema = z.object({
+  name: characterName.optional(),
+  description: z.string().max(4000, 'Описание длиннее 4000 символов').optional(),
+});
+export const createPhotoSchema = z.object({
+  name: z.string().trim().min(1).max(255),
+  size: z.number().int().positive('Файл пустой').max(MAX_PHOTO_BYTES, 'Фото больше 50 МБ'),
+  view: characterViewSchema,
+});
+export const completePhotoSchema = z.object({});
+export const updatePhotoSchema = z.object({ view: characterViewSchema });
 
 export interface SuperProjectDTO {
   id: string;

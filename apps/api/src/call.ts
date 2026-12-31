@@ -126,12 +126,13 @@ async function callGraph(projectId: string, callable: Callable, given: Record<st
 
 function answer(origin: string, outputs: Outputs): Record<string, CallValueDTO> {
   return Object.fromEntries(
-    Object.entries(outputs).map(([name, artifact]) => [
+    // A project has no fields for characters, so there are none among its results.
+    Object.entries(outputs).flatMap(([name, artifact]) => artifact.kind === 'character' ? [] : [[
       name,
       isMediaArtifact(artifact)
         ? { kind: artifact.kind, url: `${origin}${storage.url(artifact.s3Key)}`, mimeType: artifact.mimeType, info: artifact.info }
         : { kind: artifact.kind, value: artifact.value },
-    ]),
+    ]]),
   );
 }
 

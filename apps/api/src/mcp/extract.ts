@@ -4,7 +4,7 @@
  */
 import {
   MAX_FIELDS, sourcePorts, topologicalOrder,
-  type Field, type Folder, type Graph, type GraphEdge, type GraphNode, type PortKind,
+  type Field, type FieldKind, type Folder, type Graph, type GraphEdge, type GraphNode,
 } from '@remppeg/node-sdk';
 import { CALL_PREFIX, INPUT_TYPE, OUTPUT_TYPE } from '@remppeg/nodes';
 import { definitionOf, EditError, edgeId, findNode, leaveFolders, newId, place, portName, sourceEnd } from './edit.ts';
@@ -37,9 +37,12 @@ function fieldName(wanted: string, taken: Set<string>): string {
   return name;
 }
 
-function kindOf(graph: Graph, source: string, sourceHandle: string): PortKind {
+function kindOf(graph: Graph, source: string, sourceHandle: string): FieldKind {
   const port = sourcePorts(definitionOf(findNode(graph, source))).find((p) => p.handle === sourceHandle);
   if (!port) throw new EditError(`Node "${source}" has a link from a port it does not have`);
+  if (port.kind === 'character') {
+    throw new EditError(`A character cannot cross the border of a component: extract "${source}" together with the nodes that use it`);
+  }
   return port.kind;
 }
 

@@ -43,6 +43,13 @@
       "when": 1798686047153,
       "tag": "0005_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798748860230,
+      "tag": "0006_characters",
+      "breakpoints": true
     }
   ]
 }

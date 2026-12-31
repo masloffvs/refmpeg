@@ -1,11 +1,11 @@
 import { mkdir, rm } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { extname, join } from 'node:path';
-import { isMediaArtifact, NodeError, type Artifact, type MediaArtifact } from '@remppeg/node-sdk';
+import { filesOf, NodeError, type Artifact, type MediaArtifact } from '@remppeg/node-sdk';
 import { FFmpegCommand } from '@remppeg/node-sdk/ffmpeg';
 import { OUTPUT_TYPE, registry } from '@remppeg/nodes';
 import {
-  advanceRun, createInvocation, db, draftOf, execute, executeInline, findCached, jobs, loadModels, mediaAssets,
+  advanceRun, characterIds, createInvocation, db, draftOf, execute, executeInline, findCached, jobs, loadCharacters, loadModels, mediaAssets,
   openLibraryClip, openLibrarySound, publishJob, saveCached, settleJob, storage, type JobRow,
 } from '@remppeg/infra';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -52,7 +52,11 @@ async function loadInvocation(job: JobRow) {
     const rows = await db.select().from(mediaAssets).where(inArray(mediaAssets.id, wanted));
     for (const row of rows) if (row.metadataJson) assets.set(row.id, row.metadataJson);
   }
-  return createInvocation(definition, job.paramsJson, bound, (id) => assets.get(id), { draft: job.draft });
+  const characters = await loadCharacters(characterIds(definition, job.paramsJson));
+  return createInvocation(definition, job.paramsJson, bound, (id) => assets.get(id), {
+    draft: job.draft,
+    findCharacter: (id) => characters.get(id),
+  });
 }
 
 /** Runs one job. Throws only when BullMQ should retry; user-facing failures are settled here. */
@@ -101,7 +105,9 @@ export async function runNode(jobId: string, signal: AbortSignal): Promise<void>
     report(0);
 
     await mkdir(dir, { recursive: true });
-    const media = [...Object.values(invocation.inputs), ...Object.values(invocation.assets)].filter(isMediaArtifact);
+    const media = [
+      ...Object.values(invocation.inputs), ...Object.values(invocation.assets), ...Object.values(invocation.characters),
+    ].flatMap(filesOf);
     const paths = new Map<string, string>();
     media.forEach((artifact, i) => {
       if (!paths.has(artifact.s3Key)) {

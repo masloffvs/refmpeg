@@ -1,4 +1,4 @@
-import type { MediaKind, PortKind } from '@remppeg/node-sdk';
+import type { FieldKind, MediaKind } from '@remppeg/node-sdk';
 
 export type CatalogProvider = 'fal' | 'replicate' | 'huggingface' | 'apipass';
 
@@ -28,7 +28,7 @@ export interface ModelOutput {
   name: string;
   path: string[];
   label: string;
-  kind: PortKind;
+  kind: FieldKind;
   /** The provider returns an array; its first `max` files get a port each. */
   max?: number;
   /** A file that is none of video, audio and image comes out as its URL. */

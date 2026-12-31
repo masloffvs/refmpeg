@@ -8,7 +8,7 @@ import {
 } from '@remppeg/nodes';
 import {
   isRegression, isTerminal,
-  type AssetDTO, type JobDTO, type KeyAccountDTO, type NodeStateDTO, type NodeStates, type OutputsDTO,
+  type AssetDTO, type CharacterDTO, type JobDTO, type KeyAccountDTO, type NodeStateDTO, type NodeStates, type OutputsDTO,
 } from '@remppeg/protocol';
 import type { Edge, EdgeChangeset, Node, NodeChangeset, XYPosition } from '@xyflow/react';
 import { create } from 'zustand';
@@ -43,6 +43,8 @@ interface EditorState extends Snapshot {
   definitions: readonly AnyNodeDefinition[];
   /** Budgets that can pay for a model. */
   accounts: KeyAccountDTO[];
+  /** Made in the character editor, the same for every project. */
+  characters: CharacterDTO[];
   /** How big the cards of collapsed folders turned out. */
   folderSizes: Record<string, Size>;
   past: Snapshot[];
@@ -61,6 +63,7 @@ export const useEditor = create<EditorState>(() => ({
   uploads: {},
   definitions: registry.all,
   accounts: [],
+  characters: [],
   past: [],
   future: [],
 }));
@@ -574,7 +577,13 @@ export function setParam(nodeId: string, name: string, value: unknown): void {
   // An account belongs to one service: choosing another service chooses again who pays.
   const payer = registry.get(nodes.find((node) => node.id === nodeId)?.data.type ?? '')?.params.account?.control;
   const moved = payer?.type === 'account' && typeof payer.provider !== 'string' && payer.provider.from === name;
-  const changes = moved ? { [name]: value, account: defaultAccount(String(value)) } : { [name]: value };
+  // A list that depends on this choice starts over with its first option.
+  const followers = Object.entries(definitionOf(nodes.find((node) => node.id === nodeId))?.params ?? {}).flatMap(([other, { control }]) => {
+    if (control.type !== 'select' || control.filterBy !== name) return [];
+    const first = control.options.find((option) => option.when === value);
+    return first ? [[other, first.value] as const] : [];
+  });
+  const changes = { [name]: value, ...Object.fromEntries(followers), ...(moved ? { account: defaultAccount(String(value)) } : {}) };
   set(
     withIssues({
       nodes: nodes.map((node) =>

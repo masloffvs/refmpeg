@@ -1,4 +1,4 @@
-import type { Field, MediaKind, ParamDef, ScenePoint, SelectOption } from '@remppeg/node-sdk';
+import type { Field, MediaKind, ParamControl as Spec, ParamDef, ScenePoint, SelectOption } from '@remppeg/node-sdk';
 import { useId, useRef, useState, type CSSProperties } from 'react';
 import { formatNumber, formatTimecode, parseTimecode } from '../lib/format.ts';
 import { navigate } from '../lib/router.ts';
@@ -153,48 +153,9 @@ function Control({ id, nodeId, param, value, invalid, onChange }: {
     case 'boolean':
       return <Switch label={param.label} checked={Boolean(value)} onChange={onChange} />;
     case 'select':
-      // A list too long to scroll through is searched instead.
-      if (control.options.length > 30) {
-        return <SearchSelect id={id} label={param.label} options={control.options} value={String(value)} onChange={onChange} />;
-      }
-      return control.options.length <= 3 ? (
-        <div id={id} role="radiogroup" aria-label={param.label} className="nodrag flex gap-0.5">
-          {control.options.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={option.value === value}
-              onClick={() => onChange(option.value)}
-              className={cx(
-                'state-layer h-9 grow rounded-lg px-3 text-label first:rounded-l-2xl last:rounded-r-2xl',
-                option.value === value
-                  ? 'bg-secondary-container text-on-secondary-container'
-                  : 'bg-surface-container-highest text-on-surface-variant',
-              )}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      ) : (
-        <span className="relative">
-          <select
-            id={id}
-            value={String(value)}
-            onChange={(event) => onChange(event.target.value)}
-            className={cx(FIELD, 'nodrag h-10 w-full appearance-none pr-9')}
-          >
-            {control.options.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-          <Icon
-            name="material-symbols:keyboard-arrow-down-rounded"
-            className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-on-surface-variant"
-          />
-        </span>
-      );
+      return <SelectControl id={id} nodeId={nodeId} label={param.label} control={control} value={String(value)} onChange={onChange} />;
+    case 'character':
+      return <CharacterSelect id={id} value={value as string | null} onChange={onChange} />;
     case 'text':
       return control.multiline ? (
         <textarea
@@ -251,6 +212,114 @@ function Control({ id, nodeId, param, value, invalid, onChange }: {
         />
       );
   }
+}
+
+function SelectControl({ id, nodeId, label, control, value: stored, onChange }: {
+  id: string;
+  nodeId: string | null;
+  label: string;
+  control: Extract<Spec, { type: 'select' }>;
+  value: string;
+  onChange(value: string): void;
+}) {
+  // Some lists offer only what goes with the choice made in another parameter.
+  const group = useEditor((state) => (control.filterBy ? providerOf(state, nodeId, { from: control.filterBy }) : null));
+  const options = group === null ? control.options : control.options.filter((option) => option.when === group);
+  // What is left from another choice counts as the first option, as it does on the server.
+  const value = group === null || options.some((option) => option.value === stored) ? stored : (options[0]?.value ?? stored);
+  // A list too long to scroll through is searched instead.
+  if (options.length > 30) {
+    return <SearchSelect id={id} label={label} options={options} value={value} onChange={onChange} />;
+  }
+  if (options.length <= 3 && group === null) {
+    return (
+      <div id={id} role="radiogroup" aria-label={label} className="nodrag flex gap-0.5">
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={option.value === value}
+            onClick={() => onChange(option.value)}
+            className={cx(
+              'state-layer h-9 grow rounded-lg px-3 text-label first:rounded-l-2xl last:rounded-r-2xl',
+              option.value === value
+                ? 'bg-secondary-container text-on-secondary-container'
+                : 'bg-surface-container-highest text-on-surface-variant',
+            )}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+    );
+  }
+  return (
+    <span className="relative">
+      <select
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className={cx(FIELD, 'nodrag h-10 w-full appearance-none pr-9')}
+      >
+        {options.map((option) => (
+          <option key={option.value} value={option.value}>{option.label}</option>
+        ))}
+      </select>
+      <Icon
+        name="material-symbols:keyboard-arrow-down-rounded"
+        className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-on-surface-variant"
+      />
+    </span>
+  );
+}
+
+/** A character of the character editor, with the photos it is drawn from. */
+function CharacterSelect({ id, value, onChange }: { id: string; value: string | null; onChange(value: string | null): void }) {
+  const characters = useEditor((state) => state.characters);
+  const chosen = characters.find((character) => character.id === value);
+  const photos = chosen?.photos.flatMap((photo) => (photo.artifact?.thumbUrl ? [{ id: photo.id, url: photo.artifact.thumbUrl }] : [])) ?? [];
+  return (
+    <div className="nodrag flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <span className="relative min-w-0 grow">
+          <select
+            id={id}
+            value={value ?? ''}
+            onChange={(event) => onChange(event.target.value || null)}
+            className={cx(FIELD, 'h-10 w-full appearance-none truncate pr-9')}
+          >
+            <option value="">{characters.length > 0 ? 'Не выбран' : 'Сначала создайте персонажа'}</option>
+            {value !== null && !chosen && <option value={value}>Удалённый персонаж</option>}
+            {characters.map((character) => (
+              <option key={character.id} value={character.id}>{character.name}</option>
+            ))}
+          </select>
+          <Icon
+            name="material-symbols:keyboard-arrow-down-rounded"
+            className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-on-surface-variant"
+          />
+        </span>
+        <button
+          type="button"
+          title="Редактор персонажей"
+          aria-label="Редактор персонажей"
+          onClick={() => navigate(chosen ? `/characters/${chosen.id}` : '/characters')}
+          className="state-layer flex size-10 shrink-0 items-center justify-center rounded-full bg-secondary-container text-on-secondary-container"
+        >
+          <Icon name="material-symbols:person-edit-outline-rounded" />
+        </button>
+      </div>
+      {photos.length > 0 && (
+        <div className="grid grid-cols-4 gap-1 overflow-hidden rounded-xl">
+          {photos.slice(0, 4).map((photo) => (
+            <img key={photo.id} src={photo.url} alt="" draggable={false} className="aspect-square size-full object-cover" />
+          ))}
+        </div>
+      )}
+      {chosen && photos.length === 0 && <p className="text-small text-error">У персонажа нет готовых фотографий</p>}
+    </div>
+  );
 }
 
 /** A field that is typed into to narrow the list below it. */

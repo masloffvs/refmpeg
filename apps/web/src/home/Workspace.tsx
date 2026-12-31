@@ -25,7 +25,8 @@ function Section({ href, icon, name, short = name, also, count = 0 }: {
 }) {
   const path = usePath();
   // The page of a super project is a part of the list of all projects.
-  const active = path === href || path === also || (href === '/' && path.startsWith('/s/')) || (href === '/review' && path.startsWith('/review/'));
+  const active = path === href || path === also || (href === '/' && path.startsWith('/s/'))
+    || ((href === '/review' || href === '/characters') && path.startsWith(`${href}/`));
   return (
     <Link
       href={href}
@@ -71,6 +72,7 @@ export function Workspace({ children }: { children: ReactNode }) {
         <Section href="/favorites" icon="material-symbols:star-outline-rounded" name="Избранное" />
         <Section href="/review" icon="material-symbols:rate-review-outline-rounded" name="На оценку" short="Оценка"
           count={reviews?.filter((review) => review.status === 'pending').length ?? 0} />
+        <Section href="/characters" icon="material-symbols:person-outline-rounded" name="Персонажи" />
         <div className="mx-4 my-2 border-t border-outline-variant max-md:hidden" />
         <Section href="/files" also="/disks" icon="material-symbols:hard-drive-outline-rounded" name="Файлы" />
         <Section href="/keys" icon="material-symbols:key-outline-rounded" name="Ключи" />

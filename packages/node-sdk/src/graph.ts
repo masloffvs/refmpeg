@@ -276,6 +276,11 @@ export function nodeIssues(
       valid = false;
       continue;
     }
+    if (param.control.type === 'character' && value === null) {
+      messages.push('Выберите персонажа');
+      valid = false;
+      continue;
+    }
     if (param.control.type === 'account' && !param.control.optional && value === null && !draft) {
       messages.push('Выберите аккаунт, который платит за запрос');
       valid = false;

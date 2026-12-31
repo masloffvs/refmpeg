@@ -4,7 +4,7 @@ import {
 } from '@remppeg/node-sdk';
 import { callableDefinition, expandProjects, OUTPUT_TYPE, ownerOf, registry, type CalledProject } from '@remppeg/nodes';
 import {
-  createInvocation, db, draftOf, enqueueJob, executeInline, findCached, jobs, loadModels, mediaAssets, projects, publishJob, runs, saveCached,
+  characterIds, createInvocation, db, draftOf, enqueueJob, executeInline, findCached, jobs, loadCharacters, loadModels, mediaAssets, projects, publishJob, runs, saveCached,
   toJobDTO, type Binding, type JobRow, type Outputs,
 } from '@remppeg/infra';
 import { isTerminal, type NodeStates } from '@remppeg/protocol';
@@ -60,6 +60,7 @@ async function resolveGraph(
   const rows = await db.select().from(mediaAssets).where(inArray(mediaAssets.projectId, [projectId, ...called]));
   const assets = new Map<string, MediaArtifact>();
   for (const row of rows) if (row.metadataJson) assets.set(row.id, row.metadataJson);
+  const characters = await loadCharacters(graph.nodes.flatMap((node) => characterIds(registry.of(node), node.params)));
 
   const memo = new Map<string, Promise<Resolved>>();
   const resolveNode = (node: GraphNode): Promise<Resolved> => {
@@ -103,7 +104,10 @@ async function resolveGraph(
 
     try {
       const definition = registry.of(node)!;
-      const invocation = createInvocation(definition, node.params, bound, (id) => assets.get(id), { draft: mode !== 'real' });
+      const invocation = createInvocation(definition, node.params, bound, (id) => assets.get(id), {
+        draft: mode !== 'real',
+        findCharacter: (id) => characters.get(id),
+      });
       const skip = forced.has(ownerOf(node.id));
       let used = invocation;
       let outputs = skip

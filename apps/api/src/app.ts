@@ -13,6 +13,7 @@ import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { callProject, callStatus, doorsOf, MAX_WAIT } from './call.ts';
+import { characterRoutes } from './characters.ts';
 import { library } from './library-routes.ts';
 import { mcp } from './mcp/http.ts';
 import { graphStates, startRun } from './planner.ts';
@@ -92,6 +93,7 @@ app.get('/system', async (c) => {
 });
 
 app.route('/', library);
+app.route('/', characterRoutes);
 
 /* ── The same editor for agents ──────────────────────────────────────────── */
 

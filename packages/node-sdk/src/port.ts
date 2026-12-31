@@ -1,15 +1,21 @@
 import { z } from 'zod';
-import { mediaFileSchema, type MediaFile, type MediaKind, type PortKind } from './media.ts';
+import {
+  characterValueSchema, isMediaKind, mediaFileSchema, type CharacterValue, type MediaFile, type MediaKind, type PortKind,
+} from './media.ts';
 
 /** The JS value `processing()` receives for a given port kind. */
 export type RuntimeValue<K extends PortKind> = K extends MediaKind
   ? MediaFile<K>
   : K extends 'number'
     ? number
-    : string;
+    : K extends 'character'
+      ? CharacterValue
+      : string;
 
 /** The JS value `processing()` must return for a given port kind: media is returned as a path. */
-export type ProducedValue<K extends PortKind> = K extends 'number' ? number : string;
+export type ProducedValue<K extends PortKind> = K extends 'number'
+  ? number
+  : K extends 'character' ? CharacterValue : string;
 
 export interface PortDef<
   K extends PortKind = PortKind,
@@ -50,10 +56,11 @@ type OptionalOf<T extends PortOptions> = T extends { optional: true } ? true : f
 
 function runtimeSchema(kinds: readonly PortKind[]): z.ZodType {
   const options: z.ZodType[] = [];
-  const media = kinds.filter((k): k is MediaKind => k !== 'number' && k !== 'string');
+  const media = kinds.filter(isMediaKind);
   if (media.length > 0) options.push(mediaFileSchema(media));
   if (kinds.includes('number')) options.push(z.number());
   if (kinds.includes('string')) options.push(z.string());
+  if (kinds.includes('character')) options.push(characterValueSchema);
   return options.length === 1 ? options[0]! : z.union(options as [z.ZodType, z.ZodType]);
 }
 
@@ -64,7 +71,9 @@ const port =
   <const T extends PortOptions>(options: T): PortDef<K, K | AcceptedBy<T>, OptionalOf<T>> => {
     const accepts = [...new Set<PortKind>([kind, ...(options.accepts ?? [])])] as (K | AcceptedBy<T>)[];
     const base = runtimeSchema(accepts);
-    const output = kind === 'number' ? z.number() : z.string().min(kind === 'string' ? 0 : 1);
+    const output = kind === 'number'
+      ? z.number()
+      : kind === 'character' ? characterValueSchema : z.string().min(kind === 'string' ? 0 : 1);
     return {
       kind,
       accepts,
@@ -138,6 +147,7 @@ export const Port = {
   image: port('image'),
   number: port('number'),
   string: port('string'),
+  character: port('character'),
   sequence,
   list,
 } as const;

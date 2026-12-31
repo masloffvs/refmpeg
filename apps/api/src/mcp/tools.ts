@@ -12,6 +12,7 @@ import { CALL_PREFIX, callableDefinition, callableOf, defineStored, registry } f
 import { MAX_UPLOAD_BYTES, type NodeStates } from '@remppeg/protocol';
 import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { listCharacters } from '../characters.ts';
 import { graphStates, startRun } from '../planner.ts';
 import { activeRenders } from '../renders.ts';
 import { deleteReview, listReviews, requestReview } from '../reviews.ts';
@@ -28,7 +29,7 @@ const MAX_WAIT = 240;
 const POLL = 500;
 const ATTEMPTS = 4;
 
-const INSTRUCTIONS = `remppeg is a node-based video editor: every node is one FFmpeg (or neural network) step, links carry video, audio, image, number or string.
+const INSTRUCTIONS = `remppeg is a node-based video editor: every node is one FFmpeg (or neural network) step, links carry video, audio, image, number, string or character.
 
 Work order: list_projects → get_project → list_node_types / describe_node → edit_project → run_project. Changes show up at once in the editor of whoever has the project open.
 
@@ -39,6 +40,8 @@ Reviews: the person has a page "На оценку" (for review). When a material
 Components (subprojects): a project with the nodes "project.input" (Input Request) and "project.output" (Output Response) is a function. Add it to another project as a node of type "project:<projectId>". extract_component turns a part of a project into such a component and replaces the part with a call. Set up the doors by hand with set_params on their "fields" param: [{"name","kind"}].
 
 Ports are addressed as "nodeId.port". Folders only group nodes on the canvas and change nothing about rendering.
+
+Characters are actors described once in the character editor (photos and looks), shared by all projects. A "character.actor" node takes one by the id from list_characters; "character.scene" draws them in a scene. Making and editing characters is the person's job.
 
 Files cannot be sent through these tools: upload_file gives a URL to PUT the bytes to, then finish_upload; put the file id into the "asset" param of a source node.
 
@@ -144,6 +147,19 @@ export function buildServer(origin: string): McpServer {
           };
         });
       }),
+  );
+
+  server.registerTool(
+    'list_characters',
+    { description: 'Characters made in the character editor. Put an id into the "character" param of a "character.actor" node', inputSchema: z.object({}), annotations: READ },
+    () =>
+      answer(async () =>
+        (await listCharacters()).map(({ id, name, description, photos }) => ({
+          id,
+          name,
+          description,
+          readyPhotos: photos.filter((photo) => photo.status === 'ready').map((photo) => photo.view),
+        }))),
   );
 
   server.registerTool(

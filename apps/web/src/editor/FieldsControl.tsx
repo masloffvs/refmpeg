@@ -1,4 +1,4 @@
-import { fieldSchema, MAX_FIELDS, PORT_KINDS, type Field } from '@remppeg/node-sdk';
+import { FIELD_KINDS, fieldSchema, MAX_FIELDS, type Field } from '@remppeg/node-sdk';
 import { notify } from '../store/ui.ts';
 import { Button, IconButton } from '../ui/controls.tsx';
 import { KIND } from './kinds.ts';
@@ -42,7 +42,7 @@ export function FieldsControl({ value, onChange }: { value: Field[]; onChange(fi
             onChange={(event) => set(at, { ...field, kind: event.target.value as Field['kind'] })}
             className={`nodrag ${BOX}`}
           >
-            {PORT_KINDS.map((kind) => (
+            {FIELD_KINDS.map((kind) => (
               <option key={kind} value={kind}>{KIND[kind].label}</option>
             ))}
           </select>
