@@ -5,6 +5,6 @@
   "type": "module",
   "exports": { ".": "./src/index.ts" },
   "scripts": { "typecheck": "tsc -p ." },
-  "dependencies": { "@remppeg/node-sdk": "workspace:*", "zod": "catalog:" },
+  "dependencies": { "@remppeg/node-sdk": "workspace:*", "dc0-connect": "github:masloffvs/dc0-connect#c2cb61e", "zod": "catalog:" },
   "devDependencies": { "@types/bun": "catalog:", "typescript": "catalog:" }
 }

@@ -1,7 +1,7 @@
 import type { CharacterView, Graph } from '@remppeg/node-sdk';
 import type { Callable, ModelManifest, StoredManifest } from '@remppeg/nodes';
 import type {
-  AssetDTO, CatalogModelDTO, CharacterDTO, CleanupResultDTO, CleanupSettingsDTO, MediaItemDTO, StorageDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectRole, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RenderDTO, ReviewDTO, ReviewStatus, RunResultDTO, SuperProjectDTO,
+  AssetDTO, CatalogModelDTO, CharacterDTO, CleanupResultDTO, CleanupSettingsDTO, Dc0BackupDTO, Dc0DTO, Dc0Settings, MediaItemDTO, StorageDTO, JobDTO, KeyAccountDTO, LicenseDTO, NodeStates, ProjectDTO, ProjectRole, ProjectSummaryDTO, ProjectUploadDTO, ProviderId, RenderDTO, ReviewDTO, ReviewStatus, RunResultDTO, SuperProjectDTO,
   SystemDTO, UpdateDTO, Viewport,
 } from '@remppeg/protocol';
 
@@ -98,6 +98,13 @@ export const api = {
   addKey: (accountId: string, key: string) => request<KeyAccountDTO>('POST', `/keystore/${accountId}/keys`, { key }),
   checkKey: (id: string) => request<KeyAccountDTO>('POST', `/keys/${id}/check`),
   deleteKey: (id: string) => request<void>('DELETE', `/keys/${id}`),
+
+  dc0: () => request<Dc0DTO>('GET', '/dc0'),
+  saveDc0: (settings: Dc0Settings) => request<Dc0DTO>('PUT', '/dc0', settings),
+  removeDc0: () => request<Dc0DTO>('DELETE', '/dc0'),
+  sendToDc0: () => request<Dc0DTO>('POST', '/dc0/send'),
+  dc0Backups: () => request<Dc0BackupDTO[]>('GET', '/dc0/backups'),
+  restoreFromDc0: (versions: string[]) => request<Dc0DTO>('POST', '/dc0/restore', { versions }),
 
   models: () => request<StoredManifest[]>('GET', '/models'),
   callables: () => request<Callable[]>('GET', '/callables'),

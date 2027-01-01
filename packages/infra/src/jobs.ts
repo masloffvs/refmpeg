@@ -2,6 +2,7 @@ import { isMediaArtifact } from '@remppeg/node-sdk';
 import { isTerminal, type JobDTO, type RunStatus } from '@remppeg/protocol';
 import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { db } from './db.ts';
+import { queueRenders } from './dc0.ts';
 import { publishCancel, publishEvent, queue, remoteQueue } from './redis.ts';
 import { jobs, nodeCache, runs, type JobRow, type Outputs } from './schema.ts';
 import { storage } from './storage.ts';
@@ -152,6 +153,8 @@ export async function advanceRun(runId: string): Promise<void> {
     .where(and(eq(runs.id, runId), eq(runs.status, 'running')))
     .returning();
   if (closed) {
+    // Sending is optional and happens later: it must never fail a render.
+    await queueRenders(runId).catch((error) => console.error('dc0: the results of the run are not queued', error));
     await publishEvent({ type: 'run', projectId: closed.projectId, runId, status: outcome });
   }
 }

@@ -3,6 +3,8 @@ import {
 } from '@remppeg/node-sdk';
 import { z } from 'zod';
 
+export * from './dc0.ts';
+
 /* ── Status ──────────────────────────────────────────────────────────────── */
 
 export const JOB_STATUSES = [

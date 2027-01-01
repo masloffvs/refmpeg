@@ -76,6 +76,7 @@ export function Workspace({ children }: { children: ReactNode }) {
         <div className="mx-4 my-2 border-t border-outline-variant max-md:hidden" />
         <Section href="/files" also="/disks" icon="material-symbols:hard-drive-outline-rounded" name="Файлы" />
         <Section href="/keys" icon="material-symbols:key-outline-rounded" name="Ключи" />
+        <Section href="/dc0" icon="material-symbols:cloud-upload-outline-rounded" name="DC0" />
         <Section href="/license" icon="material-symbols:verified-outline-rounded" name="Лицензия" />
         <div className="mt-auto max-md:hidden" />
         <Section href="/about" icon="material-symbols:info-outline-rounded" name="О приложении" short="Инфо" />

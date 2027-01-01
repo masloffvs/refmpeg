@@ -17,6 +17,7 @@
     "@remppeg/nodes": "workspace:*",
     "@remppeg/protocol": "workspace:*",
     "bullmq": "^6.9.2",
+    "dc0-connect": "github:masloffvs/dc0-connect#c2cb61e",
     "drizzle-orm": "catalog:",
     "ioredis": "^6.2.0",
     "postgres": "^4.3.0",

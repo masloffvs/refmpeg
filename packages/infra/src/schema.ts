@@ -8,6 +8,14 @@ import {
 import type { ProxyExit } from './proxy.ts';
 
 export type Outputs = Record<string, Artifact>;
+/** A result of a render, as it waits to be sent to DC0. */
+export interface Dc0Render {
+  nodeId: string;
+  nodeType: string;
+  output: string;
+  artifact: Artifact;
+  renderedAt: string;
+}
 /** Where a job input comes from: known while planning, or produced by a job of the same run. */
 export type Binding = { artifact: Artifact } | { jobId: string; output: string };
 
@@ -223,11 +231,56 @@ export const apiKeys = pgTable(
   (t) => [index('api_keys_account_idx').on(t.accountId)],
 );
 
+/** The connection to DC0: one row, or none while it is not set up. */
+export const dc0Settings = pgTable('dc0_settings', {
+  id: text('id').primaryKey(),
+  url: text('url').notNull(),
+  /** Sealed like the API keys. */
+  projectKeySealed: text('project_key_sealed').notNull(),
+  projectKeyHint: text('project_key_hint').notNull(),
+  materializerKeySealed: text('materializer_key_sealed'),
+  materializerKeyHint: text('materializer_key_hint'),
+  renders: boolean('renders').notNull(),
+  backups: boolean('backups').notNull(),
+  /** Why the last attempt did not go through. */
+  errorMessage: text('error_message'),
+  lastSentAt: timestamp('last_sent_at', { withTimezone: true }),
+});
+
+/** What goes to DC0: a row per rendered result and one per project, whose latest state was or has to be sent. */
+export const dc0Outbox = pgTable(
+  'dc0_outbox',
+  {
+    key: text('key').primaryKey(),
+    kind: text('kind').$type<'render' | 'project'>().notNull(),
+    /** No foreign key: what was rendered is still sent after its project is deleted. */
+    projectId: uuid('project_id').notNull(),
+    render: jsonb('render').$type<Dc0Render>(),
+    /** Of the state of a project that DC0 has. */
+    sentHash: text('sent_hash'),
+    state: text('state').$type<'pending' | 'sent' | 'failed'>().notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    errorMessage: text('error_message'),
+    nextAt: timestamp('next_at', { withTimezone: true }).notNull().defaultNow(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [index('dc0_outbox_due_idx').on(t.state, t.nextAt)],
+);
+
+/** Files that DC0 already has, so that each is uploaded once. */
+export const dc0Files = pgTable('dc0_files', {
+  key: text('key').primaryKey(),
+  sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const keyAccountRelations = relations(keyAccounts, ({ many }) => ({ keys: many(apiKeys) }));
 export const apiKeyRelations = relations(apiKeys, ({ one }) => ({
   account: one(keyAccounts, { fields: [apiKeys.accountId], references: [keyAccounts.id] }),
 }));
 
+export type Dc0SettingsRow = typeof dc0Settings.$inferSelect;
+export type Dc0OutboxRow = typeof dc0Outbox.$inferSelect;
 export type CharacterRow = typeof characters.$inferSelect;
 export type CharacterPhotoRow = typeof characterPhotos.$inferSelect;
 export type KeyAccountRow = typeof keyAccounts.$inferSelect;

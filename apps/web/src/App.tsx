@@ -1,5 +1,6 @@
 import { CharacterPage } from './characters/CharacterPage.tsx';
 import { CharactersPage } from './characters/CharactersPage.tsx';
+import { Dc0Page } from './dc0/Dc0Page.tsx';
 import { EditorPage } from './editor/EditorPage.tsx';
 import { DisksPage } from './files/DisksPage.tsx';
 import { FilesPage } from './files/FilesPage.tsx';
@@ -29,7 +30,7 @@ export function App() {
             : characterId ? <CharacterPage key={characterId} characterId={characterId} />
             : path === '/characters' ? <CharactersPage />
             : path === '/files' ? <FilesPage /> : path === '/disks' ? <DisksPage />
-            : path === '/keys' ? <KeysPage /> : path === '/license' ? <LicensePage />
+            : path === '/dc0' ? <Dc0Page /> : path === '/keys' ? <KeysPage /> : path === '/license' ? <LicensePage />
             : path === '/about' ? <AboutPage /> : <HomePage key={superId ?? path} favorites={path === '/favorites'} superId={superId} />}
         </Workspace>
       )}

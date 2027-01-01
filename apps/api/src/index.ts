@@ -2,6 +2,7 @@ import { createRedis, EVENTS_PATTERN, reconcile } from '@remppeg/infra';
 import { MAX_CALL_BYTES, type ProjectEvent } from '@remppeg/protocol';
 import { z } from 'zod';
 import { app } from './app.ts';
+import { dc0Idle, sendToDc0 } from './dc0-send.ts';
 import { autoCleanup } from './library.ts';
 import { signAsset, signJob } from './urls.ts';
 
@@ -57,10 +58,15 @@ void heal();
 const timer = setInterval(heal, 30_000);
 /** Does nothing unless it is switched on in the editor. */
 const cleaner = setInterval(() => void autoCleanup().catch((error) => console.error('cleanup failed', error)), 10 * 60_000);
+/** Does nothing unless DC0 is connected in the editor. */
+const sender = setInterval(() => sendToDc0(), 10_000);
 
 async function shutdown() {
   clearInterval(timer);
   clearInterval(cleaner);
+  clearInterval(sender);
+  // A short round finishes; a long upload is cut off and repeated after the restart.
+  await Promise.race([dc0Idle(), Bun.sleep(5000)]);
   await server.stop(true);
   process.exit(0);
 }

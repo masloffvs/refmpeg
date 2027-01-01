@@ -50,6 +50,13 @@
       "when": 1798748860230,
       "tag": "0006_characters",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798807951698,
+      "tag": "0007_unique_midnight",
+      "breakpoints": true
     }
   ]
 }
