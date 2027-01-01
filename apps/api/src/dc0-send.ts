@@ -110,6 +110,8 @@ async function sendFile(publisher: Publisher, key: string, local: LocalFile): Pr
     });
   } catch (error) {
     if (error instanceof NodeError) return error.message;
+    // A limit on the way to DC0 that is lower than its own must not keep the graph from being saved.
+    if (error instanceof Dc0Error && error.status === 413) return `DC0 не принял файл «${local.name}»: он больше лимита на её стороне`;
     throw error;
   }
   await db.insert(dc0Files).values({ key }).onConflictDoNothing();
@@ -140,12 +142,15 @@ async function saveProject(publisher: Publisher, project: ProjectRow, known: Dc0
   if (!current) return;
   const hash = snapshotHash(current.snapshot);
   const key = `project:${project.id}`;
-  if (known?.sentHash === hash) {
+  // Saved already, but without some of its files: they are tried again when their time comes.
+  const incomplete = known?.sentHash === hash && known.state === 'failed';
+  if (incomplete && !now && known.nextAt.getTime() > Date.now()) return;
+  if (known?.sentHash === hash && !incomplete) {
     // Changed and changed back: nothing is left to send.
     if (known.state !== 'sent') await db.update(dc0Outbox).set({ state: 'sent', errorMessage: null }).where(eq(dc0Outbox.key, key));
     return;
   }
-  if (!now && !settled(project.updatedAt, known?.sentAt ?? null, Date.now())) return;
+  if (!now && !incomplete && !settled(project.updatedAt, known?.sentAt ?? null, Date.now())) return;
 
   await db.insert(dc0Outbox).values({ key, kind: 'project', projectId: project.id }).onConflictDoNothing();
   const row = known ?? { key, attempts: 0 };
@@ -166,14 +171,20 @@ async function saveProject(publisher: Publisher, project: ProjectRow, known: Dc0
       nodes: project.graphJson.nodes.length,
       snapshot: current.snapshot,
     });
+    // The graph is saved even when one of its files is not.
     await db.update(dc0Outbox).set({
-      state: 'sent', sentHash: hash, sentAt: saved, attempts: 0,
-      // The graph is saved even when one of its files is not.
+      state: missing.length > 0 ? 'failed' : 'sent',
+      sentHash: hash,
+      sentAt: saved,
+      attempts: 0,
       errorMessage: missing.join('. ') || null,
+      nextAt: new Date(Date.now() + (missing.length > 0 ? 3_600_000 : 0)),
     }).where(eq(dc0Outbox.key, key));
     await sentNow();
   } catch (error) {
     await failed(row, error);
+    // Refused as a whole: what was saved before is not what the project is now.
+    if (hopeless(error)) await db.update(dc0Outbox).set({ sentHash: null }).where(eq(dc0Outbox.key, key));
     throw error;
   }
 }
@@ -188,7 +199,10 @@ async function saveProjects(publisher: Publisher, now: boolean): Promise<void> {
   const rows = new Map((await db.select().from(dc0Outbox).where(eq(dc0Outbox.kind, 'project'))).map((row) => [row.projectId, row]));
   for (const project of all) {
     const known = rows.get(project.id);
-    if (!now && known && known.state !== 'sent' && known.nextAt.getTime() > Date.now()) continue;
+    // Backing off after an attempt that did not get through. A state that is saved without some files is
+    // not one of those: a newer state of it must not wait for them.
+    const backingOff = known && (known.state === 'pending' || (known.state === 'failed' && !known.sentHash));
+    if (!now && backingOff && known.nextAt.getTime() > Date.now()) continue;
     try {
       await saveProject(publisher, project, known, now);
     } catch (error) {
@@ -295,6 +309,8 @@ export const dc0Idle = () => running;
 
 /** What was refused is tried once more, and nothing waits for its turn any longer. */
 export async function retryDc0(): Promise<void> {
-  await db.update(dc0Outbox).set({ state: 'pending', attempts: 0, nextAt: new Date() }).where(inArray(dc0Outbox.state, ['pending', 'failed']));
+  await db.update(dc0Outbox).set({ attempts: 0, nextAt: new Date() }).where(inArray(dc0Outbox.state, ['pending', 'failed']));
+  // A project keeps its state: a failed one that has a saved graph still lacks files.
+  await db.update(dc0Outbox).set({ state: 'pending' }).where(and(eq(dc0Outbox.kind, 'render'), eq(dc0Outbox.state, 'failed')));
   sendToDc0(true);
 }

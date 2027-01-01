@@ -41,6 +41,7 @@ export function dc0Message(error: unknown): string {
   if (!(error instanceof Dc0Error)) return error instanceof Error ? error.message : String(error);
   if (error.status === undefined) return `DC0 не отвечает: ${error.message.replace('No answer from dc0: ', '')}`;
   if (error.status === 401) return 'DC0 не принял ключ: проверьте его';
+  if (error.status === 413) return 'DC0 не принял файл: он больше лимита на её стороне';
   if (error.status === 404) return `${error.message}. Импортируйте файл схемы в DC0`;
   const detail = (error.errors as { column?: string; message?: string }[] | undefined)?.[0];
   return `DC0 отказал: ${error.message}${detail?.message ? ` (${[detail.column, detail.message].filter(Boolean).join(' ')})` : ''}`;
