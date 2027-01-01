@@ -21,7 +21,7 @@ export function keyErrorFrom(status: number, body: string, retryAfter: string | 
   if (status < 400 || status >= 500) return null;
   // Before 401 on purpose: ElevenLabs answers 401 to a valid key without credits or permissions.
   if (/missing_permissions/i.test(body)) return null;
-  if (status === 402 || /insufficient_quota|quota_exceeded|exhausted balance|insufficient (balance|credit|funds)/i.test(body)) {
+  if (status === 402 || /insufficient_(user_|token_)?quota|quota_exceeded|exhausted balance|insufficient (balance|credit|funds)/i.test(body)) {
     return new KeyError('exhausted', 'Закончились деньги или квота');
   }
   if (status === 401 || /API_KEY_INVALID|API key (not valid|expired)/i.test(body)) {
@@ -69,6 +69,7 @@ const CHECKS: Record<ProviderId, Check | null> = {
   apipass: (key) => [
     'https://api.apipass.dev/api/v1/jobs/recordInfo?taskId=remppeg-key-check', { authorization: `Bearer ${key}` }, [400, 404, 422],
   ],
+  tooken: (key) => ['https://tooken.club/v1/models', { authorization: `Bearer ${key}` }],
   fishaudio: (key) => ['https://api.fish.audio/apikey/self', { authorization: `Bearer ${key}` }],
   elevenlabs: (key) => ['https://api.elevenlabs.io/v1/models', { 'xi-api-key': key }],
   other: null,

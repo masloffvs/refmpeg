@@ -150,7 +150,7 @@ export function readOutput(manifest: Pick<ModelManifest, 'outputs'>, answer: unk
   return result;
 }
 
-const PROVIDER_LABEL = { fal: 'fal.ai', replicate: 'Replicate', huggingface: 'Hugging Face', apipass: 'ApiPass' } as const;
+const PROVIDER_LABEL = { fal: 'fal.ai', replicate: 'Replicate', huggingface: 'Hugging Face', apipass: 'ApiPass', tooken: 'Tooken' } as const;
 const ICONS = {
   video: 'material-symbols:movie-edit-outline-rounded',
   audio: 'material-symbols:music-cast-outline-rounded',

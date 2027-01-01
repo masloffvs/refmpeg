@@ -12,6 +12,7 @@ const PROVIDERS = [
   { id: 'replicate', label: 'Replicate' },
   { id: 'huggingface', label: 'Hugging Face' },
   { id: 'apipass', label: 'ApiPass' },
+  { id: 'tooken', label: 'Tooken' },
 ] as const;
 type Provider = (typeof PROVIDERS)[number]['id'];
 

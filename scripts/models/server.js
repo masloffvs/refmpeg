@@ -130,6 +130,43 @@ Bun.serve({
       }
     }
 
+    if (host === 'tooken.club') {
+      if (path === 'api/club/catalog') return json({ success: true, data: { models: CATALOG.tooken } });
+      if (!key || key.startsWith('tk-bad')) return json({ error: { code: 'invalid_api_key', message: 'Invalid token' } }, 401);
+      if (path === 'v1/models') return json({ data: [] });
+      const poor = () => {
+        say({ event: 'refused', provider: 'tooken' });
+        return json({ error: { code: 'insufficient_user_quota', message: 'Not enough balance' } }, 403);
+      };
+      if (path === 'v1/videos' && method === 'POST') {
+        if (key.startsWith('tk-poor')) return poor();
+        const input = request.headers.get('content-type').includes('json')
+          ? await request.json()
+          : Object.fromEntries([...(await request.formData())].map(([name, value]) => [name, typeof value === 'string' ? value : { type: value.type, size: value.size }]));
+        const id = accept('tooken', input.model, input, key);
+        requests.get(id).key = key;
+        return json({ id, status: 'queued' });
+      }
+      const known = /^v1\/videos\/([\w-]+)(\/content)?$/.exec(path);
+      if (known) {
+        const entry = requests.get(known[1]);
+        // A task is shown only to the key that made it.
+        if (!entry || entry.key !== key) return json({ error: { message: 'task not found' } }, 404);
+        if (known[2]) return new Response(Buffer.from(MEDIA['clip.mp4'], 'base64'), { headers: { 'content-type': 'video/mp4' } });
+        if (step(entry) !== 'done') return json({ id: known[1], status: 'in_progress', progress: entry.polls * 20 });
+        return entry.prompt.includes('forbidden')
+          ? json({ id: known[1], status: 'failed', error: { message: 'Rejected by the content policy' } })
+          : json({ id: known[1], status: 'completed' });
+      }
+      if (path === 'v1/chat/completions') {
+        if (key.startsWith('tk-poor')) return poor();
+        const { model, ...body } = await request.json();
+        say({ event: 'submit', provider: 'tooken', model, input: body, key: key.slice(0, 8) });
+        const topics = sorted(body.messages[0].content, body.messages.at(-1).content);
+        return json({ choices: [{ message: { role: 'assistant', content: topics ?? 'Tooken says hello' } }] });
+      }
+    }
+
     if (host === 'api.fal.ai') {
       const wanted = url.searchParams.get('endpoint_id');
       const query = (url.searchParams.get('q') ?? '').toLowerCase();

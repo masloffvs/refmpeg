@@ -963,7 +963,7 @@ async function splitting(p: Project, { events }: Mock) {
 async function topicSplitting(p: Project, { events }: Mock) {
   const run = crypto.randomUUID().slice(0, 8);
   const text = `Price is ten ${run}. We ship on Monday. The price may change. Delivery is free.`;
-  const services = { gemini: 'g', huggingface: 'hf', apipass: 'api', fal: 'fal', replicate: 'rep' } as const;
+  const services = { gemini: 'g', huggingface: 'hf', apipass: 'api', tooken: 'tk', fal: 'fal', replicate: 'rep' } as const;
   const accounts = new Map<string, string>();
   try {
     for (const [provider, prefix] of Object.entries(services)) {
@@ -1712,6 +1712,7 @@ async function models(p: Project, { events }: Mock, picture: File, tone: File) {
 
     await huggingFace(p, events, pic, run, accounts);
     await apipass(p, events, pic, run);
+    await tooken(p, events, pic, run);
     await speech(p, events, tone, run);
 
     await p.save(build(pic, node('f', EDIT, { prompt: `forever ${run} a` }, { 'in:image_urls.1': 'pic.image' }), node('r', FLUX, { prompt: `forever ${run} b` })));
@@ -1825,6 +1826,55 @@ async function apipass(p: Project, events: Mock['events'], pic: Spec, run: strin
     await p.save(build(pic, node('no', 'mock/painter', { prompt: `forbidden ${run}` })));
     const bad = await p.run();
     check('apipass: a failed task is told in its own words', String(bad.state.no?.error).includes('content policy'), bad.state.no);
+  } finally {
+    await http('DELETE', `/keystore/${account}`, undefined, 204);
+  }
+}
+
+/** Tooken: a video is a task whose file is given only to its key, a language model is a chat. */
+async function tooken(p: Project, events: Mock['events'], pic: Spec, run: string) {
+  const { id: account } = await http<KeyAccountDTO>('POST', '/keystore', { provider: 'tooken', name: `e2e tooken ${run}` }, 201);
+  try {
+    // The key without money is the older one, so it is asked first.
+    for (const name of ['tk-bad', 'tk-poor', 'tk-rich']) {
+      await http('POST', `/keystore/${account}/keys`, { key: `${name}-${crypto.randomUUID()}` }, 201);
+    }
+    const keys = (await http<KeyAccountDTO[]>('GET', '/keystore')).find(({ id }) => id === account)!.keys;
+    check('tooken: a wrong key is told apart without paying', keys.map((key) => key.state).join() === 'invalid,ok,ok', keys);
+
+    const found = await http<CatalogModelDTO[]>('GET', '/catalog?provider=tooken&query=');
+    check('tooken: the catalogue has video and text models, videos first', found.map(({ model }) => model).join() === 'mock-film-720p,mock-talker', found);
+    await http('POST', '/models', { provider: 'tooken', model: 'mock-voice' }, 422);
+    await http('POST', '/models', { provider: 'tooken', model: 'mock-nothing' }, 422);
+    const manifests = await Promise.all(found.map(({ model }) => http<ModelManifest>('POST', '/models', { provider: 'tooken', model })));
+    const node = (id: string, model: string, params: object, links: Record<string, string> = {}): Spec => {
+      const definition = defineModel(manifests.find((manifest) => manifest.model === model)!);
+      return [id, definition.id, { ...definition.defaults, account, ...params }, links];
+    };
+    await p.save(build(
+      pic,
+      node('film', 'mock-film-720p', { prompt: `tk-film ${run}`, seconds: '8' }, { 'in:image': 'pic.image' }),
+      node('short', 'mock-film-720p', { prompt: `tk-short ${run}`, aspect_ratio: '9:16' }),
+      node('chat', 'mock-talker', { prompt: `tk-chat ${run}` }, { 'in:image': 'pic.image' }),
+    ));
+    const { jobs, state } = await p.run();
+    const failed = jobs.filter((job) => job.status !== 'completed').map((job) => [job.nodeId, job.error]);
+    const said = state.chat?.outputs?.text;
+    check('tooken: videos are downloaded with the key', state.film?.outputs?.video?.kind === 'video' && state.short?.outputs?.video?.kind === 'video', failed);
+    check('tooken: a language model answers', said && 'value' in said && said.value === 'Tooken says hello', [failed, state.chat]);
+
+    const sent = (text: string) => events.filter((e) => e.provider === 'tooken' && e.event === 'submit' && JSON.stringify(e.input).includes(text));
+    const film = sent(`tk-film ${run}`)[0]?.input;
+    check('tooken: a first frame goes as a part of a form', film?.seconds === '8' && film.image?.type === 'image/png' && film.image.size > 100, film);
+    const short = sent(`tk-short ${run}`)[0]?.input;
+    check('tooken: a video without a picture is asked for in JSON', short?.seconds === 4 && short.aspect_ratio === '9:16' && !('image' in short), short);
+    const chat = sent(`tk-chat ${run}`)[0]?.input;
+    check('tooken: chat gets the picture inside the request and no streaming', chat?.messages[0].content[1].image_url.url.startsWith('data:image/png') && chat.stream === false, chat);
+    check('money: Tooken moves on to a key with money and asks once', events.some((e) => e.provider === 'tooken' && e.event === 'refused') && ['film', 'short', 'chat'].every((name) => sent(`tk-${name} ${run}`).length === 1) && events.filter((e) => e.provider === 'tooken' && e.event === 'submit').every((e) => e.key === 'tk-rich-'), events.filter((e) => e.provider === 'tooken').map((e) => [e.event, e.model, e.key]));
+
+    await p.save(build(pic, node('no', 'mock-film-720p', { prompt: `forbidden ${run}` })));
+    const bad = await p.run();
+    check('tooken: a failed task is told in its own words', String(bad.state.no?.error).includes('content policy'), bad.state.no);
   } finally {
     await http('DELETE', `/keystore/${account}`, undefined, 204);
   }

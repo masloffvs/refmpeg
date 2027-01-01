@@ -143,7 +143,7 @@ const channel: ModelField = {
   options: ['auto', 'starter', 'regular', 'official'], default: 'auto',
   description: 'Каким путём ApiPass выполнит задачу: от этого зависят цена и надёжность',
 };
-const CHAT_FIELDS: ModelField[] = [
+export const CHAT_FIELDS: ModelField[] = [
   { ...field('image', 'Image'), type: 'media', accepts: ['image'] },
   { ...field('prompt', 'Prompt', true), type: 'text', multiline: true },
   { ...field('system', 'System'), type: 'text', multiline: true },

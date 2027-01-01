@@ -7,7 +7,7 @@ import { keyErrorFrom, refusalText } from '@remppeg/infra';
 import { NodeError, type MediaFile, type ModelCall } from '@remppeg/node-sdk';
 import { apipassResult, isApipassChat } from '@remppeg/nodes';
 import {
-  check, json, mimeOf, ModelError, pay, type Access, type Progress, type Sent,
+  chatCompletion, check, json, mimeOf, ModelError, pay, type Access, type Progress, type Sent,
 } from './providers.ts';
 
 const LABEL = 'ApiPass';
@@ -50,30 +50,8 @@ export async function uploadApipass(file: MediaFile, { key, fetch }: Access): Pr
   return `https://cdn.apipass.dev/${name}`;
 }
 
-async function chat(model: string, input: Input, { key, fetch }: Access): Promise<Sent> {
-  const { prompt, system, image, $extra, ...settings } = input;
-  const content = image === undefined ? prompt : [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: image } }];
-  const messages = [...(system === undefined ? [] : [{ role: 'system', content: system }]), { role: 'user', content }];
-  const { choices } = await pay(
-    LABEL,
-    () =>
-      fetch(`${API}/v1/chat/completions`, {
-        ...json(auth(key), { model, messages, ...settings, ...($extra as object), stream: false }),
-        signal: soon(10),
-        // Bun gives up on a silent connection after five minutes.
-        ...({ timeout: false } as object),
-      }),
-    unwrap,
-  );
-  const text = choices?.[0]?.message?.content;
-  if (typeof text !== 'string' || text === '') {
-    throw new NodeError('Модель ничего не ответила. Если задан «Max tokens», увеличьте его');
-  }
-  return { answer: { text } };
-}
-
 export async function sendApipass(call: ModelCall, input: Input, access: Access): Promise<Sent> {
-  if (isApipassChat(call.version!)) return chat(call.model, input, access);
+  if (isApipassChat(call.version!)) return chatCompletion(LABEL, `${API}/v1/chat/completions`, call.model, input, access, unwrap);
   const { $channel = 'auto', $extra, ...fields } = input;
   const body = { model: call.model, channel: $channel, input: { ...fields, ...($extra as object) } };
   const { data } = await pay(

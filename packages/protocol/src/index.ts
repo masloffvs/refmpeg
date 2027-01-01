@@ -291,6 +291,7 @@ export const PROVIDERS = {
   replicate: { label: 'Replicate', keys: 'https://replicate.com/account/api-tokens' },
   huggingface: { label: 'Hugging Face', keys: 'https://huggingface.co/settings/tokens' },
   apipass: { label: 'ApiPass', keys: 'https://apipass.dev/app/api-keys' },
+  tooken: { label: 'Tooken', keys: 'https://tooken.club/dashboard/#keys' },
   fishaudio: { label: 'Fish Audio', keys: 'https://fish.audio/app/api-keys' },
   elevenlabs: { label: 'ElevenLabs', keys: 'https://elevenlabs.io/app/settings/api-keys' },
   other: { label: 'Другой сервис', keys: null },
@@ -323,7 +324,7 @@ export interface KeyAccountDTO {
 /* ── Catalogues of neural networks ───────────────────────────────────────── */
 
 export interface CatalogModelDTO {
-  provider: 'fal' | 'replicate' | 'huggingface' | 'apipass';
+  provider: 'fal' | 'replicate' | 'huggingface' | 'apipass' | 'tooken';
   /** The name at the provider, e.g. `fal-ai/flux/dev`. */
   model: string;
   title: string;
@@ -331,12 +332,12 @@ export interface CatalogModelDTO {
   category: string;
   imageUrl: string | null;
 }
-const catalogProvider = z.enum(['fal', 'replicate', 'huggingface', 'apipass']);
+const catalogProvider = z.enum(['fal', 'replicate', 'huggingface', 'apipass', 'tooken']);
 export const searchCatalogSchema = z.object({ provider: catalogProvider, query: z.string().trim().max(200).default('') });
 export const addModelSchema = z
   .object({ provider: catalogProvider, model: z.string().trim().max(200).regex(/^[\w.-]+(\/[\w.-]+)*$/, 'Нужно имя вида автор/модель') })
-  // ApiPass has names without a maker in front.
-  .refine(({ provider, model }) => provider === 'apipass' || model.includes('/'), 'Нужно имя вида автор/модель')
+  // ApiPass and Tooken have names without a maker in front.
+  .refine(({ provider, model }) => provider === 'apipass' || provider === 'tooken' || model.includes('/'), 'Нужно имя вида автор/модель')
   .refine(({ model }) => !model.split('/').some((part) => /^\.+$/.test(part)), 'Нужно имя вида автор/модель');
 
 const accountName = z.string().trim().min(1, 'Введите название').max(60);

@@ -15,7 +15,7 @@ const BROWSE: { id: string; meta: NodeMeta } = {
     title: 'Модели из каталогов…',
     category: 'ai',
     icon: 'material-symbols:neurology-outline-rounded',
-    description: 'fal.ai, Replicate, Hugging Face и ApiPass: любая модель становится нодой',
+    description: 'fal.ai, Replicate, Hugging Face, ApiPass и Tooken: любая модель становится нодой',
   },
 };
 

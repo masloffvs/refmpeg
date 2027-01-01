@@ -2779,5 +2779,10 @@
     }
    }
   }
- ]
+ ],
+  "tooken": [
+    { "id": "mock-talker", "display_name": "Mock Talker", "vendor": "Mock", "providers": [{ "rates": [0.2, 1, 0.02], "capabilities": { "vision": true, "endpoints": ["/v1/chat/completions"] } }] },
+    { "id": "mock-voice", "display_name": "Mock Voice", "vendor": "Mock", "providers": [{ "media": { "unit": "request", "price": 0.02 }, "capabilities": { "endpoints": ["/v1/audio/speech"] } }] },
+    { "id": "mock-film-720p", "display_name": "Mock Film", "vendor": "Mock", "providers": [{ "media": { "unit": "second", "price": 0.05, "seconds": [4, 6, 8], "first_frame": true }, "capabilities": { "endpoints": ["/v1/videos"] } }] }
+  ]
 }

@@ -1,6 +1,6 @@
 import type { FieldKind, MediaKind } from '@remppeg/node-sdk';
 
-export type CatalogProvider = 'fal' | 'replicate' | 'huggingface' | 'apipass';
+export type CatalogProvider = 'fal' | 'replicate' | 'huggingface' | 'apipass' | 'tooken';
 
 interface FieldBase {
   /** Unique inside the model; becomes the name of a param or a port. */
@@ -41,7 +41,7 @@ export interface ModelManifest {
   type: string;
   provider: CatalogProvider;
   model: string;
-  /** Replicate: community models run by version, official ones by name. Hugging Face and ApiPass: the task. */
+  /** Replicate: community models run by version, official ones by name. Hugging Face, ApiPass and Tooken: the task. */
   version: string | null;
   title: string;
   description: string;
@@ -50,4 +50,4 @@ export interface ModelManifest {
 }
 
 export const modelType = (provider: CatalogProvider, model: string) => `${provider}:${model}`;
-export const isModelType = (type: string) => /^(fal|replicate|huggingface|apipass|remotion):/.test(type);
+export const isModelType = (type: string) => /^(fal|replicate|huggingface|apipass|tooken|remotion):/.test(type);

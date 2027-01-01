@@ -1,8 +1,8 @@
 import { NodeError } from '@remppeg/node-sdk';
 import {
   apipassModel, defineStored, falSource, hubMappings, huggingFaceModel, isApipassTask, isHubTask, isModelType, pickProvider, readModel,
-  registry, replicateSource,
-  type CatalogProvider, type ModelManifest, type ModelSource, type StoredManifest,
+  registry, replicateSource, tookenModel, tookenPrice, tookenTask,
+  type CatalogProvider, type ModelManifest, type ModelSource, type StoredManifest, type TookenInfo,
 } from '@remppeg/nodes';
 import type { CatalogModelDTO } from '@remppeg/protocol';
 import { asc, desc, eq, inArray } from 'drizzle-orm';
@@ -57,9 +57,11 @@ async function ask(provider: ListedProvider, url: string): Promise<any> {
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '');
 
+const OPEN = { huggingface: 'Hugging Face', apipass: 'ApiPass', tooken: 'Tooken' } as const;
+
 /** A catalogue that is open to everybody: no key is spent on looking, only the proxy of an account is used. */
-async function askOpen(provider: 'huggingface' | 'apipass', url: string, missing: string): Promise<any> {
-  const label = provider === 'apipass' ? 'ApiPass' : 'Hugging Face';
+async function askOpen(provider: keyof typeof OPEN, url: string, missing: string): Promise<any> {
+  const label = OPEN[provider];
   const [account] = await db
     .select()
     .from(keyAccounts)
@@ -110,6 +112,42 @@ async function describeApipass(model: string): Promise<ModelManifest> {
   if (!manifest) throw new NodeError('У этой модели нет описания входов: запустить её нодой нельзя');
   return manifest;
 }
+/** The whole catalogue of Tooken is one answer. */
+async function tookenModels(): Promise<TookenInfo[]> {
+  const { data } = await askOpen('tooken', 'https://tooken.club/api/club/catalog', 'Каталог Tooken не открывается');
+  return data?.models ?? [];
+}
+
+const TOOKEN_TASKS = { video: 'видео', chat: 'текст' };
+
+async function searchTooken(query: string): Promise<CatalogModelDTO[]> {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = (await tookenModels()).flatMap((info) => {
+    const task = tookenTask(info);
+    if (!task) return [];
+    const about = `${info.id} ${info.display_name} ${info.vendor} ${task} ${TOOKEN_TASKS[task]}`.toLowerCase();
+    if (!words.every((word) => about.includes(word))) return [];
+    return [{
+      provider: 'tooken' as const,
+      model: info.id,
+      title: text(info.display_name) || info.id,
+      description: tookenPrice(info),
+      category: [TOOKEN_TASKS[task], tookenPrice(info)].filter(Boolean).join(' · '),
+      imageUrl: null,
+    }];
+  });
+  // Video models are few, and a long list of language models must not bury them.
+  return found.sort((a, b) => Number(b.category.startsWith('видео')) - Number(a.category.startsWith('видео'))).slice(0, 60);
+}
+
+async function describeTooken(model: string): Promise<ModelManifest> {
+  const info = (await tookenModels()).find(({ id }) => id === model);
+  if (!info) throw new NodeError('На Tooken нет такой модели');
+  const manifest = tookenModel(info);
+  if (!manifest) throw new NodeError('Из моделей Tooken редактор запускает только видео и текст');
+  return manifest;
+}
+
 const HUB_FIELDS = 'expand[]=pipeline_tag&expand[]=inferenceProviderMapping';
 
 async function searchHub(query: string): Promise<CatalogModelDTO[]> {
@@ -142,6 +180,7 @@ async function describeHub(model: string): Promise<ModelManifest> {
 export async function searchModels(provider: CatalogProvider, query: string): Promise<CatalogModelDTO[]> {
   if (provider === 'huggingface') return searchHub(query);
   if (provider === 'apipass') return searchApipass(query);
+  if (provider === 'tooken') return searchTooken(query);
   if (provider === 'fal') {
     const search = new URLSearchParams({ limit: '30', status: 'active', ...(query ? { q: query } : {}) });
     const { models: found } = await ask('fal', `https://api.fal.ai/v1/models?${search}`);
@@ -173,6 +212,7 @@ export async function searchModels(provider: CatalogProvider, query: string): Pr
 async function describe(provider: CatalogProvider, model: string): Promise<ModelManifest> {
   if (provider === 'huggingface') return describeHub(model);
   if (provider === 'apipass') return describeApipass(model);
+  if (provider === 'tooken') return describeTooken(model);
   let source: ModelSource | null;
   if (provider === 'fal') {
     const search = new URLSearchParams({ endpoint_id: model, expand: 'openapi-3.0' });

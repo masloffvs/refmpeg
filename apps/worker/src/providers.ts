@@ -80,6 +80,36 @@ export const json = (headers: Record<string, string>, body: unknown): RequestIni
   body: JSON.stringify(body),
 });
 
+/** A question to a language model that speaks the chat protocol of OpenAI. */
+export async function chatCompletion(
+  label: string,
+  url: string,
+  model: string,
+  input: Record<string, unknown>,
+  { key, fetch }: Access,
+  read?: (response: Response) => Promise<any>,
+): Promise<Sent> {
+  const { prompt, system, image, $extra, ...settings } = input;
+  const content = image === undefined ? prompt : [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: image } }];
+  const messages = [...(system === undefined ? [] : [{ role: 'system', content: system }]), { role: 'user', content }];
+  const { choices } = await pay(
+    label,
+    () =>
+      fetch(url, {
+        ...json({ authorization: `Bearer ${key}` }, { model, messages, ...settings, ...($extra as object), stream: false }),
+        signal: minutes(10),
+        // Bun gives up on a silent connection after five minutes.
+        ...({ timeout: false } as object),
+      }),
+    read,
+  );
+  const text = choices?.[0]?.message?.content;
+  if (typeof text !== 'string' || text === '') {
+    throw new NodeError('Модель ничего не ответила. Если задан «Max tokens», увеличьте его');
+  }
+  return { answer: { text } };
+}
+
 /* ── fal.ai ──────────────────────────────────────────────────────────────── */
 
 const falAuth = (key: string) => ({ authorization: `Key ${key}` });

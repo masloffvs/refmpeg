@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { createRegistry, nodeIssues, sourcePorts, targetPorts, type AnyNodeDefinition, type Graph } from '@remppeg/node-sdk';
 import catalog from '../../../scripts/models/catalog.json' with { type: 'json' };
 import {
-  apipassModel, apipassResult, buildInput, defineModel, falSource, hubMappings, huggingFaceModel, pickProvider, readModel, readOutput, registry,
+  apipassModel, apipassResult, buildInput, defineModel, falSource, hubMappings, huggingFaceModel, pickProvider, readModel, readOutput, registry, tookenModel,
   replicateSource,
 } from '../src/index.ts';
 
@@ -156,4 +156,28 @@ test('Nano Banana refuses what the chosen model cannot do', () => {
   expect(says({ aspectRatio: '8:1', model: 'gemini-3-pro-image' })).toContain('8:1');
   expect(says({ aspectRatio: '21:9', model: 'gemini-3-pro-image' })).toBeNull();
   expect(says({ background: 'transparent', model: 'gemini-nano-banana-2.1' })).toContain('Фон');
+});
+
+test('a Tooken node follows from what its catalogue says about the model', () => {
+  const film = tookenModel({
+    id: 'veo', display_name: 'Veo', vendor: 'Google',
+    providers: [{ media: { unit: 'second', price: 0.069, seconds: [4, 6, 8], first_frame: true }, capabilities: { endpoints: ['/v1/videos'] } }],
+  })!;
+  expect(film).toMatchObject({ type: 'tooken:veo', version: 'image-to-video', description: 'Google · $0.069 за секунду видео' });
+  expect(handles(defineModel(film))).toEqual({ in: ['image'], out: ['video:video'] });
+  expect(buildInput(film, {}, { prompt: 'a fox', seconds: '8', aspect_ratio: '9:16' })).toEqual({ prompt: 'a fox', seconds: 8, aspect_ratio: '9:16' });
+
+  const talker = tookenModel({
+    id: 'talker',
+    providers: [
+      { rates: [2, 10, 0.2], capabilities: { endpoints: ['/v1/chat/completions'] } },
+      { rates: [0.2, 1, 0.02], capabilities: { endpoints: ['/v1/chat/completions'] } },
+    ],
+  })!;
+  expect(talker).toMatchObject({ version: 'text-to-text', description: 'от $0.2 / $1 за миллион токенов (вход / ответ)' });
+  // A model that does not see has no input for a picture.
+  expect(handles(defineModel(talker))).toEqual({ in: [], out: ['text:string'] });
+
+  expect(tookenModel({ id: 'tts', providers: [{ capabilities: { endpoints: ['/v1/audio/speech'] } }] })).toBeNull();
+  expect(tookenModel({ id: 'off', api_disabled: true, providers: [{ capabilities: { endpoints: ['/v1/videos'] } }] })).toBeNull();
 });

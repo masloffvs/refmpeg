@@ -5,13 +5,14 @@ const MAX_TOPICS = 10;
 /** A segment longer than this is split at its commas too, so that two subjects are not glued together. */
 const LONG = 300;
 
-type Service = 'gemini' | 'huggingface' | 'apipass' | 'fal' | 'replicate';
+type Service = 'gemini' | 'huggingface' | 'apipass' | 'tooken' | 'fal' | 'replicate';
 
 /** Who can be asked, with the model used when none is named. */
 const SERVICES: Record<Service, { label: string; model: string }> = {
   gemini: { label: 'Gemini', model: 'gemini-helium' },
   huggingface: { label: 'Hugging Face', model: 'meta-llama/Llama-3.3-70B-Instruct' },
   apipass: { label: 'ApiPass', model: 'claude-haiku-5-5' },
+  tooken: { label: 'Tooken', model: 'claude-haiku-5-5' },
   fal: { label: 'fal.ai', model: 'google/gemini-3.8-flash' },
   replicate: { label: 'Replicate', model: 'meta/meta-llama-3-70b-instruct' },
 };
@@ -106,9 +107,10 @@ function request(service: Service, model: string, system: string, text: string):
       return { provider: service, model, input: { system_instruction: system, input: [{ type: 'text', text }] } };
     case 'huggingface':
     case 'apipass':
+    case 'tooken':
       return {
         provider: service, model,
-        version: service === 'apipass' ? 'text-to-text' : 'text-generation',
+        version: service === 'huggingface' ? 'text-generation' : 'text-to-text',
         input: { system, prompt: text, max_tokens: ANSWER_TOKENS },
       };
     case 'fal':

@@ -11,6 +11,7 @@ import { pollHuggingFace, sendHuggingFace } from './huggingface.ts';
 import {
   fal, inlineFile, inlineImages, ModelError, replicate, runGemini, type Access, type Progress, type QueuedProvider, type Sent,
 } from './providers.ts';
+import { pollTooken, sendTooken, tookenFiles } from './tooken.ts';
 
 /** A request that has been sent. Kept in Redis, so that a retry does not pay for it again. */
 interface Ticket {
@@ -29,6 +30,8 @@ interface Service {
   send(call: ModelCall, input: any, access: Access): Promise<Sent>;
   poll(call: ModelCall, id: string, access: Access): Promise<Progress>;
   cancel(call: ModelCall, id: string, access: Access): Promise<unknown>;
+  /** For a provider that gives its results back only to the key that asked for them. */
+  files?(access: Access): Fetch;
 }
 
 const REMEMBER = 24 * 3600;
@@ -98,6 +101,22 @@ const SERVICES: Record<ModelCall['provider'], Service> = {
     poll: (call, id, access) => pollApipass(call.version!, id, access),
     // Their API has no way to stop a task.
     cancel: async () => {},
+  },
+  tooken: {
+    label: 'Tooken',
+    // A frame of a video goes as a part of a form, a picture for a language model inside the request.
+    prepare: async (call) =>
+      call.version === 'text-to-text'
+        ? replaceFiles(call.input, async (file) => {
+            const { mime_type, data } = await inlineFile(file);
+            return `data:${mime_type};base64,${data}`;
+          })
+        : call.input,
+    send: sendTooken,
+    poll: (_call, id, access) => pollTooken(id, access),
+    // Their API has no way to stop a task.
+    cancel: async () => {},
+    files: tookenFiles,
   },
   fishaudio: {
     label: 'Fish Audio',
@@ -230,7 +249,7 @@ export function remoteCalls({ job, inputHash, signal, tempFile, report }: Option
         if (error instanceof NodeError) await redis.del(memory);
         throw error;
       });
-      fetchFile = access.fetch;
+      fetchFile = service.files?.(access) ?? access.fetch;
       try {
         return await follow(service, call, { ...ticket, id }, access);
       } catch (error) {
