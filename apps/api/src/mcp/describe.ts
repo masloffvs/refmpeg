@@ -34,6 +34,12 @@ function describeParam(name: string, param: ParamDef) {
       : {}),
     ...(control.type === 'point' ? { value: '{ "x": 0-100, "y": 0-100 } in percent of the frame' } : {}),
     ...(control.type === 'scene' ? { value: `array of { "x", "y" } from -1 to 1 for: ${control.sources.join(', ')}` } : {}),
+    ...(control.type === 'equalizer'
+      ? {
+          value: `array of ${control.frequencies.length} gains in dB, from -${control.limit} to ${control.limit}, for the bands at ${control.frequencies.join(', ')} Hz`,
+          presets: Object.fromEntries(control.presets.map((preset) => [preset.label, preset.gains])),
+        }
+      : {}),
     ...(control.type === 'fields' ? { value: 'array of { "name", "kind": video|audio|image|number|string }' } : {}),
   };
 }

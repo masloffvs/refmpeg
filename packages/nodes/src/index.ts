@@ -3,6 +3,7 @@ import * as adapter from './adapter/index.ts';
 export * from './ai/index.ts';
 export { photoPrompts, type PhotoPrompt } from './character/prompts.ts';
 export { standInFor } from './draft/index.ts';
+export { EQ_FREQUENCIES, equalizerResponse } from './audio/equalizer.ts';
 export * from './optics/graph.ts';
 export * from './optics/profile.ts';
 export * from './reels/ass.ts';
@@ -20,6 +21,10 @@ import { FishSpeechNode, FishTranscribeNode } from './ai/fish-audio.ts';
 import { NanoBananaNode } from './ai/nano-banana.ts';
 import { TranslateNode } from './ai/translate.ts';
 import * as effects from './audio/effects.ts';
+import { EqualizerNode } from './audio/equalizer.ts';
+import { CompressorNode } from './audio/dynamics.ts';
+import { DenoiseNode } from './audio/denoise.ts';
+import { AudioTrimNode } from './audio/trim.ts';
 import { FxTransitionNode } from './transitions/index.ts';
 import { BeatCutNode } from './editing/beat-cut.ts';
 import { JumpCutNode } from './editing/jump-cut.ts';
@@ -131,10 +136,14 @@ export const registry = createRegistry([
   effects.AudioSpeedNode,
   effects.PitchNode,
   effects.RandomStartNode,
+  EqualizerNode,
   effects.ToneNode,
   effects.CutNode,
   effects.VoiceEffectNode,
   effects.StereoNode,
+  CompressorNode,
+  DenoiseNode,
+  AudioTrimNode,
   split.SplitSilenceNode,
   split.SplitMeaningNode,
   topics.TopicSplitterNode,

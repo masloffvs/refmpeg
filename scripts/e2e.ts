@@ -1097,6 +1097,8 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   // Noise does not compress: far more than a megabyte, so that fitting it takes real work.
   const noisy = await p.upload(await fixture('noisy.mp4', `-f lavfi -i "testsrc2=s=1280x720:r=30:d=8,noise=alls=30:allf=t+u,${mark}" -f lavfi -i "sine=f=500:d=8" -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p -c:a aac`));
   const loud = { 'in:audio': 'tone.audio' };
+  const hiss = `0.0${2000 + Math.floor(Math.random() * 999)}*(random(0)-0.5)`;
+  const hissy = await p.upload(await fixture('hissy.wav', `-f lavfi -i "aevalsrc=${hiss}+between(t\\,1\\,2)*0.3*sin(2*PI*300*t):s=48000:d=3"`));
   const graph = build(
     ['noisy', 'source.video', { asset: noisy.id }],
     ['fit', 'output.compress-video', { size: 1 }, { 'in:video': 'noisy.video' }],
@@ -1175,6 +1177,12 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
     ['dull', 'audio.cut', {}, { 'in:audio': 'tone.audio' }],
     ['phone', 'audio.voice-effect', { amount: 80 }, { 'in:audio': 'tone.audio' }],
     ['wide', 'audio.stereo', {}, { 'in:audio': 'tone.audio' }],
+    ['eq', 'audio.equalizer', { bands: [0, 0, -18, -18, -18, 0, 0, 0, 0, 0] }, { 'in:audio': 'tone.audio' }],
+    ['squash', 'audio.compressor', { threshold: -40, ratio: 20, makeup: 0 }, { 'in:audio': 'tone.audio' }],
+    // Hiss all the way through, and a tone in the middle second of three.
+    ['hissy', 'source.audio', { asset: hissy.id }],
+    ['cleaned', 'audio.denoise', {}, { 'in:audio': 'hissy.audio' }],
+    ['clipped', 'audio.trim', { start: 1, end: 2.5, fadeOut: 0.5 }, { 'in:audio': 'tone.audio' }],
     ['attach', 'audio.attach', { mode: 'mix' }, { ...src, 'in:audio': 'mix.audio' }],
     ['loop', 'audio.attach', { loop: true }, { 'in:video': 'mute.video', 'in:audio': 'tone.audio' }],
     ['swap', 'audio.attach', {}, { ...src, 'in:audio': 'higher.audio' }],
@@ -1315,6 +1323,15 @@ async function everyNode(p: Project, clip: File, silent: File, tone: File, pictu
   length('placed', 4, 'audio');
   const sides = await samples('left', 'audio', 2);
   check('sound: a source on the left is louder in the left ear', energy(sides, 0, sides.length, 2) > 4 * energy(sides, 1, sides.length, 2), [energy(sides, 0, sides.length, 2), energy(sides, 1, sides.length, 2)]);
+  const [plain, equalized, squashed] = [await samples('tone', 'audio', 1), await samples('eq', 'audio', 1), await samples('squash', 'audio', 1)];
+  const whole = (pcm: Int16Array) => energy(pcm, 0, pcm.length);
+  check('sound: an equalizer takes away the band that is pulled down', whole(equalized) < 0.1 * whole(plain), [whole(plain), whole(equalized)]);
+  check('sound: a compressor holds a loud tone down', whole(squashed) < 0.1 * whole(plain), [whole(plain), whole(squashed)]);
+  length('cleaned', 3, 'audio');
+  length('clipped', 1.5, 'audio');
+  const [hissing, cleaned] = [await samples('hissy', 'audio', 1), await samples('cleaned', 'audio', 1)];
+  const [pause, spoken] = [(pcm: Int16Array) => energy(pcm, 0, 7000), (pcm: Int16Array) => energy(pcm, 9000, 15000)];
+  check('sound: noise reduction quiets the pause and keeps the tone', pause(cleaned) < 0.1 * pause(hissing) && near(spoken(cleaned) / spoken(hissing), 1, 0.15), [pause(hissing), pause(cleaned), spoken(hissing), spoken(cleaned)]);
   check('nodes: a split video adds up to the whole', near((out('halves', 'part.1')?.duration ?? 0) + (out('halves', 'part.2')?.duration ?? 0), 4, 0.1), [out('halves', 'part.1'), out('halves', 'part.2')]);
   const bytes = (id: string, name?: string) => out(id, name)?.size ?? 0;
   check('compress: the video fits into the asked size', bytes('fit') > 300_000 && bytes('fit') <= 1_000_000 && bytes('noisy') > 3_000_000, [bytes('noisy'), bytes('fit')]);

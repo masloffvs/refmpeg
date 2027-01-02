@@ -5,6 +5,7 @@ import { navigate } from '../lib/router.ts';
 import { providerOf, useEditor } from '../store/editor.ts';
 import { upload } from '../store/session.ts';
 import { cx, Icon, Switch } from '../ui/controls.tsx';
+import { EqualizerControl } from './EqualizerControl.tsx';
 import { FieldsControl } from './FieldsControl.tsx';
 import { FrameSampler } from './Preview.tsx';
 import { PointControl } from './PointControl.tsx';
@@ -150,6 +151,8 @@ function Control({ id, nodeId, param, value, invalid, onChange }: {
       return <PointControl nodeId={nodeId} sampleFrom={control.sampleFrom} partner={control.partner} value={value as ScenePoint} onChange={onChange} />;
     case 'scene':
       return <SceneControl nodeId={nodeId} sources={control.sources} value={value as ScenePoint[]} onChange={onChange} />;
+    case 'equalizer':
+      return <EqualizerControl id={id} label={param.label} control={control} value={value as number[]} onChange={onChange} />;
     case 'boolean':
       return <Switch label={param.label} checked={Boolean(value)} onChange={onChange} />;
     case 'select':

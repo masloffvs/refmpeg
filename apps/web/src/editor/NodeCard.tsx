@@ -39,8 +39,8 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
     definition.meta.category === 'ai' || definition.meta.category === 'character'
       ? Object.entries(definition.params).find(([, { control }]) => control.type === 'text' && control.multiline)
       : undefined;
-  // Placing sources by eye is the whole point of a scene, so it is on the card too.
-  const scene = Object.entries(definition.params).find(([, { control }]) => control.type === 'scene');
+  // Placing sources or drawing a curve by eye is the whole point of these, so they are on the card too.
+  const visual = Object.entries(definition.params).find(([, { control }]) => control.type === 'scene' || control.type === 'equalizer');
   const busy = state?.status === 'processing';
   const pending = asset?.status === 'uploading' || asset?.status === 'processing';
   const failure = !pending && state?.status === 'error' ? state.error : null;
@@ -111,14 +111,14 @@ export function NodeCard({ id, data, selected }: NodeProps<FlowNode>) {
         </div>
       )}
 
-      {scene && (
+      {visual && (
         <div className="px-3 pt-2">
           <ParamControl
             nodeId={id}
-            param={{ ...scene[1], description: undefined }}
-            value={data.params[scene[0]] ?? scene[1].default}
+            param={{ ...visual[1], description: undefined }}
+            value={data.params[visual[0]] ?? visual[1].default}
             linked={false}
-            onChange={(value) => setParam(id, scene[0], value)}
+            onChange={(value) => setParam(id, visual[0], value)}
           />
         </div>
       )}

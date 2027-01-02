@@ -16,6 +16,12 @@ export interface ScenePoint {
   y: number;
 }
 
+/** Settings of an equalizer to start from, a gain in dB for each band. */
+export interface EqualizerPreset {
+  readonly label: string;
+  readonly gains: readonly number[];
+}
+
 export interface SelectOption<V extends string = string> {
   readonly value: V;
   readonly label: string;
@@ -48,6 +54,8 @@ export type ParamControl =
   | { type: 'fields' }
   /** Points around a listener; `sources` names the inputs they belong to, in order. */
   | { type: 'scene'; sources: readonly string[] }
+  /** The gain of each band of an equalizer, from −limit to limit dB. */
+  | { type: 'equalizer'; frequencies: readonly number[]; limit: number; presets: readonly EqualizerPreset[] }
   /** A point of the frame of input `sampleFrom`, in percent; `partner` holds the other end of a line. */
   | { type: 'point'; sampleFrom: string; partner?: string }
   /** `provider` is a name, or `{ from }`: the parameter of the node that names it. */
@@ -231,6 +239,20 @@ export const Param = {
       default: o.default,
       connectable: null,
       control: { type: 'scene', sources: o.sources },
+    };
+  },
+
+  /** The gains of the bands of an equalizer, drawn as a curve that is dragged. */
+  equalizer(
+    o: BaseOptions<number[]> & { frequencies: readonly number[]; limit: number; presets: readonly EqualizerPreset[] },
+  ): ParamDef<number[]> {
+    return {
+      schema: z.array(boundedNumber(-o.limit, o.limit, false)).length(o.frequencies.length, `Нужно ${o.frequencies.length} полос`),
+      label: o.label,
+      description: o.description,
+      default: o.default,
+      connectable: null,
+      control: { type: 'equalizer', frequencies: o.frequencies, limit: o.limit, presets: o.presets },
     };
   },
 
