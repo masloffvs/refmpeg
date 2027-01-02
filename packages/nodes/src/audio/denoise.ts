@@ -19,11 +19,13 @@ export interface Pause {
   level: number;
 }
 
-/** Writes the level of each window of the track into `path`. */
+/**
+ * Writes the level of each window of the track into `path`. At the full rate and with the channels
+ * apart: hiss lives in the top frequencies, and a lower rate would measure it too quiet.
+ */
 export const levelFilters = (path: string) => [
-  'aresample=8000',
-  'aformat=sample_fmts=fltp:channel_layouts=mono',
-  `asetnsamples=n=${8000 * WINDOW}:p=0`,
+  ...FORMAT,
+  `asetnsamples=n=${RATE * WINDOW}:p=0`,
   'astats=metadata=1:reset=1',
   `ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=${path}`,
 ];
